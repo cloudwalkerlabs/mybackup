@@ -18,3 +18,4 @@ Each ADR records one substantive decision or deviation from `PLAN.md`.
 | [0007](0007-recovery-api.md) | Recovery API: browsing, downloads and restores | Accepted |
 | [0008](0008-retention-and-maintenance.md) | Retention and repository maintenance | Accepted |
 | [0009](0009-web-frontend.md) | Web frontend | Accepted |
+| [0010](0010-release-and-upgrades.md) | Release pipeline, image and upgrades | Accepted |

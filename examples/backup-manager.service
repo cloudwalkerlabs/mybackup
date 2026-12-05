@@ -1,0 +1,49 @@
+# systemd unit for the backup-manager binary. See docs/installation.md.
+[Unit]
+Description=backup-manager (source-centric backups with Rustic)
+Documentation=https://github.com/cloudwalkerlabs/mybackup/tree/master/docs
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=backup-manager
+Group=backup-manager
+ExecStart=/usr/local/bin/backup-manager serve
+ExecReload=/bin/kill -HUP $MAINPID
+Environment=BACKUP_STATE_DIR=/var/lib/backup-manager
+Environment=BACKUP_ADMIN_PASSWORD_FILE=/etc/backup-manager/admin_password
+Environment=BACKUP_RESTORE_ROOT=/srv/restore
+Environment=BACKUP_LISTEN=127.0.0.1:8080
+StateDirectory=backup-manager
+StateDirectoryMode=0700
+UMask=0077
+# Running backups are cancelled on stop and resume (deduplicated) after the restart.
+KillSignal=SIGTERM
+TimeoutStopSec=45s
+Restart=on-failure
+RestartSec=5s
+
+# Read everything (for backing up), write only to the state and restore directories and to
+# local repositories you list here.
+ProtectSystem=strict
+ReadWritePaths=/srv/restore
+# ReadWritePaths=/mnt/backup-disk/repositories
+# Back up files the service user cannot read, without running as root:
+# AmbientCapabilities=CAP_DAC_READ_SEARCH
+# CapabilityBoundingSet=CAP_DAC_READ_SEARCH   (instead of the empty one below)
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

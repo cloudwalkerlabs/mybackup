@@ -455,10 +455,10 @@ impl Store {
 
     /// Operations waiting for admission (queued, or retry_wait due by `at`), FIFO.
     pub async fn admissible_ops(&self, at: &str) -> Result<Vec<Operation>, StoreError> {
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {OP_COLS} FROM operations WHERE state = 'queued' \
              OR (state = 'retry_wait' AND not_before <= ?) ORDER BY seq"
-        ))
+        )))
         .bind(at)
         .fetch_all(&self.pool)
         .await?;
@@ -625,10 +625,10 @@ impl Store {
     /// outcome. Marks them `interrupted` (never success) and returns them for reconciliation.
     pub async fn interrupt_unfinished(&self) -> Result<Vec<Operation>, StoreError> {
         let mut tx = self.immediate().await?;
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {OP_COLS} FROM operations WHERE state IN ('running', 'cancel_requested') \
              ORDER BY seq"
-        ))
+        )))
         .fetch_all(&mut *tx)
         .await?;
         let ops: Vec<Operation> = rows.iter().map(op_from_row).collect();
@@ -690,24 +690,24 @@ impl Store {
     }
 
     pub async fn operation(&self, id: Uuid) -> Result<Option<Operation>, StoreError> {
-        Ok(
-            sqlx::query(&format!("SELECT {OP_COLS} FROM operations WHERE id = ?"))
-                .bind(id.to_string())
-                .fetch_optional(&self.pool)
-                .await?
-                .as_ref()
-                .map(op_from_row),
-        )
+        Ok(sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {OP_COLS} FROM operations WHERE id = ?"
+        )))
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await?
+        .as_ref()
+        .map(op_from_row))
     }
 
     /// Operations, newest first.
     pub async fn operations(&self, f: &OpFilter) -> Result<Vec<Operation>, StoreError> {
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {OP_COLS} FROM operations WHERE (? IS NULL OR state = ?) \
              AND (? IS NULL OR kind = ?) AND (? IS NULL OR repository_id = ?) \
              AND (? IS NULL OR source_id = ?) AND (? IS NULL OR seq < ?) \
              ORDER BY seq DESC LIMIT ?"
-        ))
+        )))
         .bind(f.state.map(OpState::as_str))
         .bind(f.state.map(OpState::as_str))
         .bind(f.kind.map(OpKind::as_str))
@@ -725,9 +725,9 @@ impl Store {
     }
 
     async fn run_ops(&self, run_id: &str) -> Result<Vec<Operation>, StoreError> {
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {OP_COLS} FROM operations WHERE run_id = ? ORDER BY seq"
-        ))
+        )))
         .bind(run_id)
         .fetch_all(&self.pool)
         .await?;
@@ -735,10 +735,12 @@ impl Store {
     }
 
     pub async fn run(&self, id: Uuid) -> Result<Option<Run>, StoreError> {
-        let Some(row) = sqlx::query(&format!("SELECT {RUN_COLS} FROM runs WHERE id = ?"))
-            .bind(id.to_string())
-            .fetch_optional(&self.pool)
-            .await?
+        let Some(row) = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {RUN_COLS} FROM runs WHERE id = ?"
+        )))
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await?
         else {
             return Ok(None);
         };
@@ -753,10 +755,10 @@ impl Store {
         before: Option<i64>,
         limit: u32,
     ) -> Result<Vec<Run>, StoreError> {
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {RUN_COLS} FROM runs WHERE source_id = ? AND (? IS NULL OR seq < ?) \
              ORDER BY seq DESC LIMIT ?"
-        ))
+        )))
         .bind(source_id.to_string())
         .bind(before)
         .bind(before)
@@ -910,11 +912,11 @@ impl Store {
             }
         }
         for (depth_filter, full) in [("1", false), ("json_extract(params, '$.read_data')", true)] {
-            for r in sqlx::query(&format!(
+            for r in sqlx::query(sqlx::AssertSqlSafe(format!(
                 "SELECT repository_id, MAX(finished_at) FROM operations \
                  WHERE kind = 'check' AND state = 'succeeded' AND {depth_filter} \
                  GROUP BY repository_id"
-            ))
+            )))
             .fetch_all(&self.pool)
             .await?
             {

@@ -1643,12 +1643,12 @@ export type $defs = Record<string, never>;
 export interface operations {
     audit_events: {
         parameters: {
-            query?: never;
-            header?: never;
-            path: {
+            query?: {
                 /** @description Maximum number of events (1–500, default 50), newest first. */
-                limit: number | null;
+                limit?: number;
             };
+            header?: never;
+            path?: never;
             cookie?: never;
         };
         requestBody?: never;
@@ -1767,18 +1767,18 @@ export interface operations {
     };
     list_operations: {
         parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                state: components["schemas"]["OpState"] | null;
-                kind: components["schemas"]["OpKind"] | null;
-                repository_id: string | null;
-                source_id: string | null;
+            query?: {
+                state?: components["schemas"]["OpState"];
+                kind?: components["schemas"]["OpKind"];
+                repository_id?: string;
+                source_id?: string;
                 /** @description Maximum number of items (1–200, default 50), newest first. */
-                limit: number | null;
+                limit?: number;
                 /** @description `next_cursor` of the previous page. */
-                cursor: string | null;
+                cursor?: string;
             };
+            header?: never;
+            path?: never;
             cookie?: never;
         };
         requestBody?: never;
@@ -2238,16 +2238,17 @@ export interface operations {
     };
     snapshots_list: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Only snapshots of this source. */
+                source_id?: string;
+                /** @description Maximum number of items (1–500, default 100), newest first. */
+                limit?: number;
+                /** @description `next_cursor` of the previous page. */
+                cursor?: string;
+            };
             header?: never;
             path: {
                 id: string;
-                /** @description Only snapshots of this source. */
-                source_id: string | null;
-                /** @description Maximum number of items (1–500, default 100), newest first. */
-                limit: number | null;
-                /** @description `next_cursor` of the previous page. */
-                cursor: string | null;
             };
             cookie?: never;
         };
@@ -2330,15 +2331,16 @@ export interface operations {
     };
     file: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Path inside the snapshot (UTF-8), e.g. `/data/apps`. Default `/`. */
+                path?: string;
+                /** @description Lossless path token from a tree entry (use for names that are not UTF-8). */
+                token?: string;
+            };
             header?: never;
             path: {
                 id: string;
                 snapshot_id: string;
-                /** @description Path inside the snapshot (UTF-8), e.g. `/data/apps`. Default `/`. */
-                path: string | null;
-                /** @description Lossless path token from a tree entry (use for names that are not UTF-8). */
-                token: string | null;
             };
             cookie?: never;
         };
@@ -2499,19 +2501,20 @@ export interface operations {
     };
     tree: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Path inside the snapshot (UTF-8), e.g. `/data/apps`. Default `/`. */
+                path?: string;
+                /** @description Lossless path token from a tree entry (use for names that are not UTF-8). */
+                token?: string;
+                /** @description Maximum entries (1–1000, default 200). */
+                limit?: number;
+                /** @description `next_cursor` of the previous page. */
+                cursor?: string;
+            };
             header?: never;
             path: {
                 id: string;
                 snapshot_id: string;
-                /** @description Path inside the snapshot (UTF-8), e.g. `/data/apps`. Default `/`. */
-                path: string | null;
-                /** @description Lossless path token from a tree entry (use for names that are not UTF-8). */
-                token: string | null;
-                /** @description Maximum entries (1–1000, default 200). */
-                limit: number | null;
-                /** @description `next_cursor` of the previous page. */
-                cursor: string | null;
             };
             cookie?: never;
         };
@@ -3076,14 +3079,15 @@ export interface operations {
     };
     runs_list: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Maximum number of items (1–200, default 50), newest first. */
+                limit?: number;
+                /** @description `next_cursor` of the previous page. */
+                cursor?: string;
+            };
             header?: never;
             path: {
                 id: string;
-                /** @description Maximum number of items (1–200, default 50), newest first. */
-                limit: number | null;
-                /** @description `next_cursor` of the previous page. */
-                cursor: string | null;
             };
             cookie?: never;
         };
@@ -3163,14 +3167,15 @@ export interface operations {
     };
     list_for_source: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Only this destination repository. */
+                repository_id?: string;
+                /** @description Newest snapshots per repository (1–500, default 50). */
+                limit?: number;
+            };
             header?: never;
             path: {
                 id: string;
-                /** @description Only this destination repository. */
-                repository_id: string | null;
-                /** @description Newest snapshots per repository (1–500, default 50). */
-                limit: number | null;
             };
             cookie?: never;
         };

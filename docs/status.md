@@ -183,6 +183,31 @@ tested ✅. Decisions: [ADR 0009](adr/0009-web-frontend.md).
 - Wait reasons are inferred by the UI from running operations, not reported by the
   scheduler.
 
-## M6
+## M6 — release: complete, first release not yet tagged (2026-12-05)
 
-Not started.
+Gate (PLAN.md §14): fresh amd64/arm64 deployments back up and restore ✅ · no external
+engine executable ✅ · health probe and Prometheus scrape work ✅ · all critical tests
+pass ✅ (CI runs 47507182884, 47507182894). Not production-ready: see open items. Decisions:
+[ADR 0010](adr/0010-release-and-upgrades.md).
+
+| Item | Result | Evidence |
+|---|---|---|
+| Embedded single binary | ✅ static musl, UI embedded, no external engine; version 0.1.0 | CI `musl` jobs, `release.yml` |
+| Release image | ✅ distroless, uid 65532, `/state` + `/restore` volumes owned by it, `HEALTHCHECK` via `health`, OCI labels; runs with read-only rootfs and no capabilities | `Dockerfile`, local podman run |
+| Compose and systemd examples | ✅ loopback port, read-only sources, secrets as files, hardening | `examples/compose.yaml`, `examples/backup-manager.service` |
+| Fresh deployment gate | ✅ backup, restore with checksums, download, health, metrics auth, Prometheus scrape with the example config and rules, SIGTERM, restart; amd64 and arm64 | `scripts/deploy-smoke.sh` in CI (`musl`, release dry run `build`) |
+| GHCR multi-arch release automation | ✅ written, ⏳ not yet run on a tag: native per-arch builds, push by digest, manifest, tags, platform check, re-verify pulled image, GitHub release with binaries, checksums, SBOM | `.github/workflows/release.yml` |
+| Dependency audit | ✅ cargo deny (advisories, licenses, bans, sources), npm audit; sqlx 0.9 for the SQLite fix (RUSTSEC-2026-0459) | `deny.toml`, CI `dependency audit` |
+| DB migration compatibility | ✅ copy before schema upgrades, newer schema refused, `version` prints the schema | `store::tests::upgrade_keeps_*`, `database_from_a_newer_release_*` |
+| Metrics and alert examples | ✅ (M2/M4), now validated by a real Prometheus in the smoke test | `examples/prometheus.yml`, `examples/alerts.yml` |
+| Docs | ✅ installation, upgrading/rollback, recovery (incl. Restic), security, releasing | `docs/` |
+
+### Carried forward / open
+
+- **First release:** tag a pre-release (`v0.1.0-rc.1`) to exercise publishing end to end;
+  the pipeline is only dry-run on pull requests.
+- Provenance attestations are skipped while the repository is private; no image signing.
+- Not measured (open since M0): large repositories/indexes, network faults against real S3,
+  disk-full on restore. Restore still needs ~1.3 GiB.
+- Project name and license are undecided (PLAN.md §16); the image is published as
+  `ghcr.io/cloudwalkerlabs/mybackup`.

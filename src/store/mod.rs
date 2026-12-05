@@ -3,11 +3,12 @@
 //! Configuration lives in TOML; this database is an index/cache of operational facts and
 //! never holds secret values.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Duration;
 
 use serde::Serialize;
+use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::{Row, SqlitePool};
 use utoipa::ToSchema;
@@ -19,6 +20,15 @@ pub use maintenance::{MaintenanceBlock, RepoSchedule};
 pub use runs::{DestinationEvidence, Enqueued, Finish, NewOp, OpFilter, RepositoryEvidence};
 
 pub const DB_FILE_NAME: &str = "state.db";
+/// Directory below the state directory holding copies taken before schema upgrades.
+pub const DB_BACKUP_DIR: &str = "backups";
+
+static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
+
+/// Newest state schema version this binary knows (the highest migration number).
+pub fn schema_version() -> i64 {
+    MIGRATOR.iter().map(|m| m.version).max().unwrap_or(0)
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -26,6 +36,18 @@ pub enum StoreError {
     Db(#[from] sqlx::Error),
     #[error("database migration failed: {0}")]
     Migrate(#[from] sqlx::migrate::MigrateError),
+    #[error(
+        "the state database has schema version {found}, written by a newer backup-manager \
+         (this version supports up to {supported}); run the newer version, or restore the \
+         copy in {DB_BACKUP_DIR}/ that was taken before the upgrade (see docs/upgrading.md)"
+    )]
+    NewerSchema { found: i64, supported: i64 },
+    #[error("could not copy the state database before upgrading it to {}: {source}", path.display())]
+    Backup {
+        path: PathBuf,
+        #[source]
+        source: sqlx::Error,
+    },
 }
 
 #[derive(Clone)]
@@ -83,7 +105,15 @@ pub fn ts(t: jiff::Timestamp) -> String {
 
 impl Store {
     /// Opens (creating if needed) `<state_dir>/state.db` and applies migrations.
+    ///
+    /// Before an existing database is migrated, a consistent copy is written to
+    /// `<state_dir>/backups/` so that a rollback to the previous release is possible. A
+    /// database written by a newer release (unknown migrations) is refused untouched.
     pub async fn open(state_dir: &Path) -> Result<Self, StoreError> {
+        Self::open_with(state_dir, &MIGRATOR).await
+    }
+
+    async fn open_with(state_dir: &Path, migrator: &Migrator) -> Result<Self, StoreError> {
         let opts = SqliteConnectOptions::from_str("sqlite://")?
             .filename(state_dir.join(DB_FILE_NAME))
             .create_if_missing(true)
@@ -95,7 +125,11 @@ impl Store {
             .max_connections(4)
             .connect_with(opts)
             .await?;
-        sqlx::migrate!("./migrations").run(&pool).await?;
+        if let Err(e) = prepare_upgrade(&pool, state_dir, migrator).await {
+            pool.close().await;
+            return Err(e);
+        }
+        migrator.run(&pool).await?;
         Ok(Self { pool })
     }
 
@@ -224,9 +258,145 @@ impl Store {
     }
 }
 
+/// Refuses a database from a newer release and backs up one that is about to be migrated.
+async fn prepare_upgrade(
+    pool: &SqlitePool,
+    state_dir: &Path,
+    migrator: &Migrator,
+) -> Result<(), StoreError> {
+    let tracked: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = '_sqlx_migrations'",
+    )
+    .fetch_optional(pool)
+    .await?;
+    if tracked.is_none() {
+        return Ok(()); // fresh database
+    }
+    let applied: Vec<i64> =
+        sqlx::query_scalar("SELECT version FROM _sqlx_migrations WHERE success = 1")
+            .fetch_all(pool)
+            .await?;
+    let Some(&found) = applied.iter().max() else {
+        return Ok(());
+    };
+    let known: Vec<i64> = migrator.iter().map(|m| m.version).collect();
+    let supported = known.iter().copied().max().unwrap_or(0);
+    if applied.iter().any(|v| !known.contains(v)) {
+        return Err(StoreError::NewerSchema { found, supported });
+    }
+    if known.iter().all(|v| applied.contains(v)) {
+        return Ok(()); // up to date
+    }
+    let dir = state_dir.join(DB_BACKUP_DIR);
+    std::fs::create_dir_all(&dir).map_err(|e| StoreError::Backup {
+        path: dir.clone(),
+        source: sqlx::Error::Io(e),
+    })?;
+    let stamp = jiff::Timestamp::now().strftime("%Y%m%dT%H%M%SZ");
+    let path = dir.join(format!("state-schema{found}-{stamp}.db"));
+    // VACUUM INTO writes a consistent, compacted copy (WAL contents included).
+    sqlx::query("VACUUM INTO ?")
+        .bind(path.to_string_lossy().into_owned())
+        .execute(pool)
+        .await
+        .map_err(|source| StoreError::Backup {
+            path: path.clone(),
+            source,
+        })?;
+    tracing::info!(
+        from = found,
+        to = supported,
+        backup = %path.display(),
+        "upgrading the state database schema; a copy of the previous one was saved"
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::borrow::Cow;
+
+    /// A migrator that knows only the first `n` migrations (an older release).
+    fn older(n: usize) -> Migrator {
+        Migrator {
+            migrations: Cow::Owned(MIGRATOR.migrations[..n].to_vec()),
+            ..Migrator::DEFAULT
+        }
+    }
+
+    fn backups(dir: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(dir.join(DB_BACKUP_DIR))
+            .map(|d| d.map(|e| e.unwrap().path()).collect())
+            .unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn upgrade_keeps_a_copy_of_the_previous_schema() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = MIGRATOR.migrations.len();
+        assert!(n >= 2);
+        let old = Store::open_with(dir.path(), &older(n - 1)).await.unwrap();
+        old.record_revision("before-upgrade", RevisionOrigin::Startup)
+            .await
+            .unwrap();
+        old.close().await;
+        // Reopening with the same release does not copy anything.
+        Store::open_with(dir.path(), &older(n - 1))
+            .await
+            .unwrap()
+            .close()
+            .await;
+        assert!(backups(dir.path()).is_empty());
+
+        let store = Store::open(dir.path()).await.unwrap();
+        assert_eq!(store.config_revision_count().await.unwrap(), 1);
+        store.close().await;
+        let copies = backups(dir.path());
+        assert_eq!(copies.len(), 1, "{copies:?}");
+        let name = copies[0].file_name().unwrap().to_str().unwrap().to_string();
+        let prev = MIGRATOR.migrations[n - 2].version;
+        assert!(name.starts_with(&format!("state-schema{prev}-")), "{name}");
+
+        // The copy is a working database of the previous release (rollback).
+        let rollback = tempfile::tempdir().unwrap();
+        std::fs::copy(&copies[0], rollback.path().join(DB_FILE_NAME)).unwrap();
+        let old = Store::open_with(rollback.path(), &older(n - 1))
+            .await
+            .unwrap();
+        assert_eq!(old.config_revision_count().await.unwrap(), 1);
+        old.close().await;
+        assert!(backups(rollback.path()).is_empty());
+
+        // Fresh databases and up-to-date ones are not copied.
+        Store::open(dir.path()).await.unwrap().close().await;
+        assert_eq!(backups(dir.path()).len(), 1);
+        let fresh = tempfile::tempdir().unwrap();
+        Store::open(fresh.path()).await.unwrap().close().await;
+        assert!(backups(fresh.path()).is_empty());
+    }
+
+    #[tokio::test]
+    async fn database_from_a_newer_release_is_refused_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = MIGRATOR.migrations.len();
+        Store::open(dir.path()).await.unwrap().close().await;
+        let err = Store::open_with(dir.path(), &older(n - 1))
+            .await
+            .err()
+            .expect("older release must refuse a newer schema");
+        match &err {
+            StoreError::NewerSchema { found, supported } => {
+                assert_eq!(*found, schema_version());
+                assert_eq!(*supported, MIGRATOR.migrations[n - 2].version);
+            }
+            other => panic!("unexpected error {other}"),
+        }
+        assert!(err.to_string().contains("restore the copy"), "{err}");
+        // Still usable by the release that wrote it.
+        Store::open(dir.path()).await.unwrap().close().await;
+        assert!(backups(dir.path()).is_empty());
+    }
 
     #[tokio::test]
     async fn migrations_apply_and_state_persists() {

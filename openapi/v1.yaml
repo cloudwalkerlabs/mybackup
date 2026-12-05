@@ -17,13 +17,11 @@ paths:
       operationId: audit_events
       parameters:
       - name: limit
-        in: path
+        in: query
         description: Maximum number of events (1–500, default 50), newest first.
-        required: true
+        required: false
         schema:
-          type:
-          - integer
-          - 'null'
+          type: integer
           format: int32
           minimum: 0
       responses:
@@ -106,53 +104,41 @@ paths:
       operationId: list_operations
       parameters:
       - name: state
-        in: path
-        required: true
+        in: query
+        required: false
         schema:
-          oneOf:
-          - $ref: '#/components/schemas/OpState'
-          - type: 'null'
+          $ref: '#/components/schemas/OpState'
       - name: kind
-        in: path
-        required: true
+        in: query
+        required: false
         schema:
-          oneOf:
-          - $ref: '#/components/schemas/OpKind'
-          - type: 'null'
+          $ref: '#/components/schemas/OpKind'
       - name: repository_id
-        in: path
-        required: true
+        in: query
+        required: false
         schema:
-          type:
-          - string
-          - 'null'
+          type: string
           format: uuid
       - name: source_id
-        in: path
-        required: true
+        in: query
+        required: false
         schema:
-          type:
-          - string
-          - 'null'
+          type: string
           format: uuid
       - name: limit
-        in: path
+        in: query
         description: Maximum number of items (1–200, default 50), newest first.
-        required: true
+        required: false
         schema:
-          type:
-          - integer
-          - 'null'
+          type: integer
           format: int32
           minimum: 0
       - name: cursor
-        in: path
+        in: query
         description: '`next_cursor` of the previous page.'
-        required: true
+        required: false
         schema:
-          type:
-          - string
-          - 'null'
+          type: string
       responses:
         '200':
           content:
@@ -558,32 +544,26 @@ paths:
           type: string
           format: uuid
       - name: source_id
-        in: path
+        in: query
         description: Only snapshots of this source.
-        required: true
+        required: false
         schema:
-          type:
-          - string
-          - 'null'
+          type: string
           format: uuid
       - name: limit
-        in: path
+        in: query
         description: Maximum number of items (1–500, default 100), newest first.
-        required: true
+        required: false
         schema:
-          type:
-          - integer
-          - 'null'
+          type: integer
           format: int32
           minimum: 0
       - name: cursor
-        in: path
+        in: query
         description: '`next_cursor` of the previous page.'
-        required: true
+        required: false
         schema:
-          type:
-          - string
-          - 'null'
+          type: string
       responses:
         '200':
           content:
@@ -665,21 +645,17 @@ paths:
         schema:
           type: string
       - name: path
-        in: path
+        in: query
         description: Path inside the snapshot (UTF-8), e.g. `/data/apps`. Default `/`.
-        required: true
+        required: false
         schema:
-          type:
-          - string
-          - 'null'
+          type: string
       - name: token
-        in: path
+        in: query
         description: Lossless path token from a tree entry (use for names that are not UTF-8).
-        required: true
+        required: false
         schema:
-          type:
-          - string
-          - 'null'
+          type: string
       responses:
         '200':
           description: File content
@@ -847,39 +823,31 @@ paths:
         schema:
           type: string
       - name: path
-        in: path
+        in: query
         description: Path inside the snapshot (UTF-8), e.g. `/data/apps`. Default `/`.
-        required: true
+        required: false
         schema:
-          type:
-          - string
-          - 'null'
+          type: string
       - name: token
-        in: path
+        in: query
         description: Lossless path token from a tree entry (use for names that are not UTF-8).
-        required: true
+        required: false
         schema:
-          type:
-          - string
-          - 'null'
+          type: string
       - name: limit
-        in: path
+        in: query
         description: Maximum entries (1–1000, default 200).
-        required: true
+        required: false
         schema:
-          type:
-          - integer
-          - 'null'
+          type: integer
           format: int32
           minimum: 0
       - name: cursor
-        in: path
+        in: query
         description: '`next_cursor` of the previous page.'
-        required: true
+        required: false
         schema:
-          type:
-          - string
-          - 'null'
+          type: string
       responses:
         '200':
           content:
@@ -1353,23 +1321,19 @@ paths:
           type: string
           format: uuid
       - name: limit
-        in: path
+        in: query
         description: Maximum number of items (1–200, default 50), newest first.
-        required: true
+        required: false
         schema:
-          type:
-          - integer
-          - 'null'
+          type: integer
           format: int32
           minimum: 0
       - name: cursor
-        in: path
+        in: query
         description: '`next_cursor` of the previous page.'
-        required: true
+        required: false
         schema:
-          type:
-          - string
-          - 'null'
+          type: string
       responses:
         '200':
           content:
@@ -1452,22 +1416,18 @@ paths:
           type: string
           format: uuid
       - name: repository_id
-        in: path
+        in: query
         description: Only this destination repository.
-        required: true
+        required: false
         schema:
-          type:
-          - string
-          - 'null'
+          type: string
           format: uuid
       - name: limit
-        in: path
+        in: query
         description: Newest snapshots per repository (1–500, default 50).
-        required: true
+        required: false
         schema:
-          type:
-          - integer
-          - 'null'
+          type: integer
           format: int32
           minimum: 0
       responses:

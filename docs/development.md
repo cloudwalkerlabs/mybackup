@@ -50,9 +50,18 @@ scripts/build-musl.sh                        # both targets
 scripts/build-musl.sh x86_64-unknown-linux-musl
 ```
 
-Binaries land in `target/cross/<target>/<target>/release/`. To build the smoke image, copy
+Binaries land in `target/cross/<target>/<target>/release/`. To build the image, copy
 binaries to `dist/<amd64|arm64>/backup-manager` and run
-`podman build --platform linux/amd64 -t backup-manager:dev .`.
+`podman build --format docker --platform linux/amd64 -t backup-manager:dev .`.
+`scripts/deploy-smoke.sh <image>` deploys it fresh with `examples/compose.yaml` and checks
+backup, restore, health and a Prometheus scrape ([releasing.md](releasing.md)).
+
+### Dependency audit
+
+```sh
+cargo deny check                                  # advisories, licenses, bans, sources (deny.toml)
+(cd frontend && npm audit --omit=dev --audit-level=high)
+```
 
 ### Web UI
 

@@ -164,8 +164,11 @@ Example scrape config and alert rules: [`examples/prometheus.yml`](../examples/p
 | `config.last-good.toml` | copy of the last activated configuration |
 | `config.toml` | default configuration location |
 | `secrets/` | repository secrets entered as values through the API/UI (0600 files) |
+| `backups/` | copies of `state.db` taken before schema upgrades ([upgrading.md](upgrading.md)) |
 
 Created with mode 0700. Back it up together with your secrets; repository data is not in it.
+`config.toml` and the secrets are what matters for recovery; without `state.db` the service
+starts fresh and loses only history ([recovery.md](recovery.md)).
 
 ## Web UI
 
