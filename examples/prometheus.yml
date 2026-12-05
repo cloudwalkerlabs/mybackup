@@ -1,0 +1,13 @@
+# Prometheus scrape configuration for backup-manager. /metrics requires the admin password
+# (HTTP Basic, user "admin"); keep the password in a file readable by Prometheus only.
+scrape_configs:
+  - job_name: backup-manager
+    scrape_interval: 60s
+    metrics_path: /metrics
+    basic_auth:
+      username: admin
+      password_file: /etc/prometheus/secrets/backup_manager_admin
+    static_configs:
+      - targets: ["127.0.0.1:8080"]
+rule_files:
+  - alerts.yml

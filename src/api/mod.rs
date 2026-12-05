@@ -1,7 +1,9 @@
 //! `/api/v1` HTTP API: routing, extractors and the OpenAPI document (PLAN.md §6).
 
 pub mod error;
+mod health;
 mod repositories;
+mod runs;
 mod sources;
 mod system;
 
@@ -53,6 +55,22 @@ pub fn router() -> Router<AppState> {
                 .delete(repositories::delete),
         )
         .route("/repositories/{id}/test", post(repositories::test))
+        .route("/repositories/{id}/init", post(runs::init))
+        .route("/repositories/{id}/checks", post(runs::check))
+        .route("/repositories/{id}/health", get(health::repository))
+        .route("/sources/{id}/runs", get(runs::list).post(runs::trigger))
+        .route("/sources/{id}/health", get(health::source))
+        .route(
+            "/sources/{id}/destinations/{repository_id}/health",
+            get(health::destination),
+        )
+        .route("/runs/{id}", get(runs::get))
+        .route("/runs/{id}/cancel", post(runs::cancel_run))
+        .route("/operations", get(runs::list_operations))
+        .route("/operations/{id}", get(runs::get_operation))
+        .route("/operations/{id}/cancel", post(runs::cancel_operation))
+        .route("/events", get(runs::events))
+        .route("/health", get(health::global))
 }
 
 /// JSON body extractor whose rejections are problem details.
@@ -137,6 +155,22 @@ pub fn list<T: utoipa::ToSchema>(items: Vec<T>) -> Json<ItemList<T>> {
     Json(ItemList { items })
 }
 
+/// A page of a long list, newest first.
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub struct Page<T: utoipa::ToSchema> {
+    pub items: Vec<T>,
+    /// Pass as `cursor` to get the next (older) page; absent on the last page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+pub fn page<T: utoipa::ToSchema>(items: Vec<T>, next: Option<i64>) -> Json<Page<T>> {
+    Json(Page {
+        items,
+        next_cursor: next.map(|n| n.to_string()),
+    })
+}
+
 /// Deserializes a present-but-null field as `Some(None)` (clear), absent as `None` (keep).
 pub fn double_option<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
 where
@@ -191,10 +225,27 @@ impl Modify for BasicAuth {
         repositories::update,
         repositories::delete,
         repositories::test,
+        runs::init,
+        runs::check,
+        runs::trigger,
+        runs::list,
+        runs::get,
+        runs::cancel_run,
+        runs::list_operations,
+        runs::get_operation,
+        runs::cancel_operation,
+        runs::events,
+        health::global,
+        health::source,
+        health::destination,
+        health::repository,
     ),
     tags(
         (name = "sources", description = "Protected sources and their destinations"),
         (name = "repositories", description = "Backup repositories (storage)"),
+        (name = "runs", description = "Backup runs: one source fanned out to its destinations"),
+        (name = "operations", description = "Queued, running and finished operations; events"),
+        (name = "health", description = "Protection and repository health"),
         (name = "system", description = "Server information and configuration"),
     )
 )]

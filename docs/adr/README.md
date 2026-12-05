@@ -14,3 +14,4 @@ Each ADR records one substantive decision or deviation from `PLAN.md`.
 | [0003](0003-worker-isolation.md) | Worker isolation: in-process blocking workers | Accepted |
 | [0004](0004-libc-and-packaging.md) | Static musl binaries and distroless runtime image | Accepted |
 | [0005](0005-configuration-and-api-foundation.md) | Configuration schema, state store and API conventions | Accepted |
+| [0006](0006-scheduling-queue-and-health.md) | Scheduling, operation queue, health and metrics | Accepted |

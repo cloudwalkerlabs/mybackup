@@ -1,4 +1,4 @@
-//! SQLite operational state (runs, audit, identities) with embedded migrations.
+//! SQLite operational state (runs, operations, audit, identities) with embedded migrations.
 //!
 //! Configuration lives in TOML; this database is an index/cache of operational facts and
 //! never holds secret values.
@@ -11,6 +11,10 @@ use serde::Serialize;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::{Row, SqlitePool};
 use utoipa::ToSchema;
+
+mod runs;
+
+pub use runs::{DestinationEvidence, Enqueued, Finish, NewOp, OpFilter, RepositoryEvidence};
 
 pub const DB_FILE_NAME: &str = "state.db";
 
@@ -65,8 +69,14 @@ pub struct RepositoryIdentity {
     pub verified_at: String,
 }
 
+/// Current time as stored: RFC 3339 UTC with fixed microsecond precision, so that stored
+/// timestamps compare correctly as strings.
 pub fn now() -> String {
-    jiff::Timestamp::now().to_string()
+    ts(jiff::Timestamp::now())
+}
+
+pub fn ts(t: jiff::Timestamp) -> String {
+    format!("{t:.6}")
 }
 
 impl Store {

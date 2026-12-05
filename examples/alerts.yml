@@ -1,0 +1,58 @@
+# Alert rules for backup-manager. Thresholds are examples; tune them to your schedules.
+groups:
+  - name: backup-manager
+    rules:
+      - alert: BackupManagerDown
+        expr: up{job="backup-manager"} == 0
+        for: 10m
+        annotations:
+          summary: backup-manager cannot be scraped
+
+      - alert: BackupDestinationStale
+        # Older than the configured freshness objective (max_backup_age).
+        expr: backup_manager_backup_age_seconds > backup_manager_backup_freshness_limit_seconds
+        for: 15m
+        annotations:
+          summary: "Backup of source {{ $labels.source_id }} to {{ $labels.repository_id }} is stale"
+
+      - alert: BackupDestinationNeverSucceeded
+        # Enabled destination without any successful backup for a day.
+        expr: |
+          backup_manager_destination_healthy == 0
+          unless on (source_id, repository_id) backup_manager_last_backup_success_timestamp_seconds
+        for: 24h
+        annotations:
+          summary: "Source {{ $labels.source_id }} has never been backed up to {{ $labels.repository_id }}"
+
+      - alert: BackupDestinationUnhealthy
+        expr: backup_manager_destination_healthy == 0
+        for: 6h
+        annotations:
+          summary: "Destination {{ $labels.source_id }} → {{ $labels.repository_id }} is not healthy (see /api/v1/health)"
+
+      - alert: BackupRepositoryUnreachable
+        expr: backup_manager_repository_reachable == 0
+        for: 1h
+        annotations:
+          summary: "Repository {{ $labels.repository_id }} could not be reached"
+
+      - alert: BackupRepositoryNotChecked
+        # No successful integrity check for two weeks (checks are manual until M4).
+        expr: time() - backup_manager_last_repository_check_success_timestamp_seconds{check_type="metadata"} > 14 * 86400
+        annotations:
+          summary: "Repository {{ $labels.repository_id }} has not passed a check for 14 days"
+
+      - alert: BackupSchedulerStalled
+        expr: time() - backup_manager_scheduler_last_tick_timestamp_seconds > 300
+        for: 5m
+        annotations:
+          summary: backup-manager scheduler loop is not running
+
+      - alert: BackupQueueStalled
+        # Work is waiting but nothing runs.
+        expr: |
+          sum(backup_manager_operations_queued) > 0
+          and sum(backup_manager_operations_running) == 0
+        for: 2h   # longer than the maximum retry delay (1h)
+        annotations:
+          summary: backup-manager has queued operations but none is running

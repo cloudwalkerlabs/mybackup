@@ -60,6 +60,39 @@ validation ✅ · secrets redacted ✅ · authentication/CSRF tests ✅. Decisio
 - **Secret values via API** (for the M5 wizard) are not accepted; references only.
 - Spike CLI moved under the hidden `engine` subcommand (used by Restic compat and smoke tests).
 
-## M2–M6
+## M2 — backup scheduling and protection: complete (2026-12-05)
+
+Gate (PLAN.md §14): one source to two repos, one fails while the other succeeds ✅ · retry
+only the failed target ✅ · concurrent same-repo backups within configured limits ✅ ·
+independent repos progress during maintenance (a check holds its repository) ✅ · restart
+does not duplicate scheduled ticks ✅ or report false success ✅. Decisions:
+[ADR 0006](adr/0006-scheduling-queue-and-health.md).
+
+| Item | Result | Evidence |
+|---|---|---|
+| Persistent queue: runs, operations, states, history | ✅ SQLite, FIFO admission, atomic claims | `migrations/0002_*`, `src/store/runs.rs` |
+| Fan-out, partial runs, retry only failed targets | ✅ automatic (retryable errors, backoff + jitter, bounded) and manual (`destinations`) | `one_destination_fails_…` (unit + `tests/runs.rs`), `retryable_failures_…`, `retries_are_bounded` |
+| Concurrency limits | ✅ global / per source / per repository; one run per source; exclusive init/check reserve their repository (no starvation) | `concurrent_backups_…`, `per_source_and_global_limits`, `a_waiting_check_is_not_starved_…`, `independent_repositories_progress_during_a_check` |
+| Manual and scheduled runs | ✅ cron in IANA time zone (DST tested), missed ticks coalesce, manual runs coalesce, `Idempotency-Key` | `scheduler::cron::tests`, `scheduled_ticks_are_not_duplicated_across_restarts`, `run_requests_are_validated` |
+| Cancellation | ✅ waiting: immediate; running: cooperative, actual outcome reported | `cancellation_reports_the_actual_outcome` |
+| Restart recovery, graceful shutdown | ✅ running → interrupted, reconciled by run tag; SIGTERM cancels and requeues | `restart_marks_running_…`, `shutdown_cancels_running_work_and_requeues_it`, `restart_during_a_run_…` |
+| Repository init endpoint, identity conflicts refused | ✅ `POST /repositories/{id}/init`; `identity_changed` / `identity_conflict` | `aliased_repository_is_refused` |
+| Progress events | ✅ SSE `GET /api/v1/events` (operation, run, progress, resync) | `events_stream_reports_progress_and_completion` |
+| Source / destination / repository / global health | ✅ cached evidence, 200/503/404, incomplete snapshots never healthy | `health::tests`, `tests/runs.rs` |
+| Prometheus metrics | ✅ `/metrics`, PLAN.md §8 metric set, bounded labels; example scrape config and alerts | `tests/runs.rs`, `examples/prometheus.yml`, `examples/alerts.yml` |
+| `backup` CLI command | ✅ `backup <source> [-r repo]... [--wait]` | `tests/cli.rs` |
+| Local + S3 | ✅ run to a local and an S3 destination | `s3_run_to_local_and_s3_destinations` (CI S3 job) |
+
+### Carried forward / open
+
+- **Checks** are manual (`POST /repositories/{id}/checks`); scheduling them, forget and
+  prune with conservative admission are M4. Admission already treats them as exclusive.
+- **Rustic cache** is not used yet (each operation reads indexes from the repository);
+  measure with large indexes before enabling it.
+- **Shutdown** cancels instead of draining (ADR 0006); a hung backend call can still outlive
+  the 30 s grace (ADR 0003) and is then reconciled on the next start.
+- Counters reset on restart; SSE has no replay (clients refetch after `resync`).
+
+## M3–M6
 
 Not started.

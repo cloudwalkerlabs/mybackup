@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, MatchedPath, Request};
@@ -15,20 +15,27 @@ use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::get;
 use tokio::net::TcpListener;
-use tokio::sync::{Semaphore, oneshot};
+use tokio::sync::{Semaphore, oneshot, watch};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::api::error::ApiError;
 use crate::auth::{self, Authenticator};
 use crate::config::{AuthSetting, ConfigError, ConfigService, Loaded, ReloadOutcome, Settings};
+use crate::events::EventBus;
+use crate::metrics::Counters;
+use crate::scheduler::{EngineExecutor, Executor, Scheduler};
 use crate::secret;
 use crate::store::{RevisionOrigin, Store, StoreError};
-use crate::{api, health};
+use crate::{api, health, metrics};
 
 /// Request bodies are small JSON documents.
 const MAX_BODY_BYTES: usize = 256 * 1024;
 /// Concurrent repository connectivity tests.
 const REPO_TEST_SLOTS: usize = 2;
+/// Concurrent `GET /api/v1/events` streams.
+const EVENT_STREAM_SLOTS: usize = 16;
+/// How long shutdown waits for cancelled operations to return.
+pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(30);
 const INSTANCE_LOCK_FILE: &str = "instance.lock";
 
 #[derive(Debug, thiserror::Error)]
@@ -60,10 +67,16 @@ pub enum ServerError {
 
 struct Inner {
     settings: Settings,
-    config: ConfigService,
+    config: Arc<ConfigService>,
     store: Store,
     authenticator: Authenticator,
     repo_test_slots: Arc<Semaphore>,
+    event_slots: Arc<Semaphore>,
+    events: Arc<EventBus>,
+    counters: Arc<Counters>,
+    scheduler: Scheduler,
+    /// Flips to true when the server begins shutting down (ends event streams).
+    stopping: watch::Sender<bool>,
     /// Held for the lifetime of the server; released on drop.
     _instance_lock: File,
 }
@@ -87,6 +100,22 @@ impl AppState {
     }
     pub fn repo_test_slots(&self) -> Arc<Semaphore> {
         self.0.repo_test_slots.clone()
+    }
+    pub fn event_slots(&self) -> Arc<Semaphore> {
+        self.0.event_slots.clone()
+    }
+    pub fn events(&self) -> &EventBus {
+        &self.0.events
+    }
+    pub fn counters(&self) -> &Counters {
+        &self.0.counters
+    }
+    pub fn scheduler(&self) -> &Scheduler {
+        &self.0.scheduler
+    }
+    /// Receives `true` once shutdown starts.
+    pub fn stopping(&self) -> watch::Receiver<bool> {
+        self.0.stopping.subscribe()
     }
 
     /// Records an audit event. Failures are logged: the action itself already happened.
@@ -184,7 +213,11 @@ fn prepare_state_dir(dir: &Path) -> Result<File, ServerError> {
 }
 
 /// Builds the state: takes the instance lock, opens the database, loads the admin password.
-pub async fn build_state(loaded: Loaded) -> Result<AppState, ServerError> {
+/// The scheduler is created but not started.
+pub async fn build_state(
+    loaded: Loaded,
+    executor: Arc<dyn Executor>,
+) -> Result<AppState, ServerError> {
     let settings = loaded.settings.clone();
     let lock = prepare_state_dir(&settings.state_dir)?;
     let authenticator = match &settings.auth {
@@ -200,17 +233,31 @@ pub async fn build_state(loaded: Loaded) -> Result<AppState, ServerError> {
         }
     };
     let store = Store::open(&settings.state_dir).await?;
-    let config = ConfigService::new(&loaded);
+    let config = Arc::new(ConfigService::new(&loaded));
     store
         .record_revision(&loaded.revision, RevisionOrigin::Startup)
         .await?;
     config.save_last_good()?;
+    let events = Arc::new(EventBus::default());
+    let counters = Arc::new(Counters::default());
+    let scheduler = Scheduler::new(
+        store.clone(),
+        config.clone(),
+        events.clone(),
+        counters.clone(),
+        executor,
+    );
     Ok(AppState(Arc::new(Inner {
         settings,
         config,
         store,
         authenticator,
         repo_test_slots: Arc::new(Semaphore::new(REPO_TEST_SLOTS)),
+        event_slots: Arc::new(Semaphore::new(EVENT_STREAM_SLOTS)),
+        events,
+        counters,
+        scheduler,
+        stopping: watch::channel(false).0,
         _instance_lock: lock,
     })))
 }
@@ -226,6 +273,7 @@ pub fn router(state: AppState) -> Router {
         .nest("/api/v1", api)
         .route("/health/live", get(health::live))
         .route("/health/ready", get(health::ready))
+        .route("/metrics", get(metrics::handler))
         .fallback(|| async { ApiError::not_found("endpoint") })
         .method_not_allowed_fallback(|| async {
             ApiError::new(
@@ -274,7 +322,8 @@ async fn access_log(req: Request, next: Next) -> Response {
     let res = next.run(req).await;
     let ms = start.elapsed().as_millis() as u64;
     let status = res.status().as_u16();
-    if method == Method::GET && route.starts_with("/health/") && status < 400 {
+    let quiet = route.starts_with("/health/") || route == "/metrics";
+    if method == Method::GET && quiet && status < 400 {
         tracing::trace!(%method, route, status, ms, "request");
     } else {
         tracing::info!(%method, route, status, ms, "request");
@@ -288,14 +337,24 @@ pub struct Running {
     pub state: AppState,
     shutdown: Option<oneshot::Sender<()>>,
     task: tokio::task::JoinHandle<std::io::Result<()>>,
+    scheduler_task: tokio::task::JoinHandle<()>,
 }
 
 impl Running {
-    /// Stops accepting connections, finishes in-flight requests and closes the database.
-    pub async fn shutdown(mut self) -> std::io::Result<()> {
+    /// Stops accepting connections and admitting operations, cancels running operations
+    /// (waiting up to [`SHUTDOWN_GRACE`]), finishes in-flight requests and closes the
+    /// database.
+    pub async fn shutdown(self) -> std::io::Result<()> {
+        self.shutdown_with_grace(SHUTDOWN_GRACE).await
+    }
+
+    pub async fn shutdown_with_grace(mut self, grace: Duration) -> std::io::Result<()> {
+        let _ = self.state.0.stopping.send(true);
         if let Some(tx) = self.shutdown.take() {
             let _ = tx.send(());
         }
+        self.state.scheduler().shutdown(grace).await;
+        let _ = self.scheduler_task.await;
         let res = self.task.await.expect("server task panicked");
         self.state.store().close().await;
         res
@@ -304,7 +363,15 @@ impl Running {
 
 /// Builds state and starts serving on `settings.listen` (port 0 picks a free port).
 pub async fn start(loaded: Loaded) -> Result<Running, ServerError> {
-    let state = build_state(loaded).await?;
+    start_with_executor(loaded, Arc::new(EngineExecutor)).await
+}
+
+/// Like [`start`] with a custom job executor (tests).
+pub async fn start_with_executor(
+    loaded: Loaded,
+    executor: Arc<dyn Executor>,
+) -> Result<Running, ServerError> {
+    let state = build_state(loaded, executor).await?;
     let addr = state.settings().listen;
     let listener = TcpListener::bind(addr)
         .await
@@ -335,12 +402,14 @@ pub async fn start(loaded: Loaded) -> Result<Running, ServerError> {
         })
         .await
     });
+    let scheduler_task = state.scheduler().start().await?;
     tracing::info!(%addr, config = %state.config().path().display(), "serving");
     Ok(Running {
         addr,
         state,
         shutdown: Some(tx),
         task,
+        scheduler_task,
     })
 }
 

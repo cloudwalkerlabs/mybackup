@@ -117,6 +117,13 @@ pub struct SchedulerSection {
     pub max_backups_per_source: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_backups_per_repository: Option<u32>,
+    /// Attempts per operation including the first; retries only follow retryable
+    /// (storage/network) failures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_attempts: Option<u32>,
+    /// Delay before the first retry; doubles per attempt (with jitter), capped at 1h.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_delay: Option<String>,
 }
 
 impl SchedulerSection {
@@ -167,6 +174,24 @@ impl ConfigFile {
                 );
             }
         }
+        match self.scheduler.retry_attempts {
+            Some(0) => issues.push(
+                "scheduler.retry_attempts",
+                "must be at least 1 (the first attempt counts)",
+            ),
+            Some(n) if n > MAX_RETRY_ATTEMPTS => issues.push(
+                "scheduler.retry_attempts",
+                format!("must be at most {MAX_RETRY_ATTEMPTS}"),
+            ),
+            _ => {}
+        }
+        if let Some(d) = &self.scheduler.retry_delay {
+            match domain::parse_duration(d) {
+                Ok(s) if s <= 0 => issues.push("scheduler.retry_delay", "must be positive"),
+                Ok(_) => {}
+                Err(m) => issues.push("scheduler.retry_delay", m),
+            }
+        }
         if let Some(f) = &self.auth.password_file
             && let Err(m) = domain::check_abs_path(f)
         {
@@ -207,11 +232,34 @@ impl AuthSetting {
     }
 }
 
-#[derive(Debug, Clone)]
+/// Effective scheduler settings. Read from the active configuration on every admission
+/// pass, so `[scheduler]` changes apply on reload without a restart.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SchedulerLimits {
     pub max_operations: u32,
     pub max_backups_per_source: u32,
     pub max_backups_per_repository: u32,
+    pub retry_attempts: u32,
+    pub retry_delay_secs: u64,
+}
+
+pub const MAX_RETRY_ATTEMPTS: u32 = 10;
+
+impl SchedulerLimits {
+    pub fn from_section(s: &SchedulerSection) -> Self {
+        Self {
+            max_operations: s.max_operations.unwrap_or(4).max(1),
+            max_backups_per_source: s.max_backups_per_source.unwrap_or(2).max(1),
+            max_backups_per_repository: s.max_backups_per_repository.unwrap_or(2).max(1),
+            retry_attempts: s.retry_attempts.unwrap_or(3).clamp(1, MAX_RETRY_ATTEMPTS),
+            retry_delay_secs: s
+                .retry_delay
+                .as_deref()
+                .and_then(|d| domain::parse_duration(d).ok())
+                .filter(|s| *s > 0)
+                .unwrap_or(60) as u64,
+        }
+    }
 }
 
 /// Effective service settings. Contains no secret values.
@@ -224,7 +272,6 @@ pub struct Settings {
     pub auth: AuthSetting,
     pub config_read_only: bool,
     pub public_liveness: bool,
-    pub scheduler: SchedulerLimits,
 }
 
 /// Loaded configuration: effective settings plus the validated file and its revision.
@@ -332,7 +379,6 @@ pub fn resolve(
             }
         }
     };
-    let sched = &file.scheduler;
     let settings = Settings {
         config_path,
         state_dir,
@@ -348,11 +394,6 @@ pub fn resolve(
         auth,
         config_read_only: o.config_read_only || file.server.config_read_only == Some(true),
         public_liveness: o.public_liveness || file.server.public_liveness == Some(true),
-        scheduler: SchedulerLimits {
-            max_operations: sched.max_operations.unwrap_or(4),
-            max_backups_per_source: sched.max_backups_per_source.unwrap_or(2),
-            max_backups_per_repository: sched.max_backups_per_repository.unwrap_or(2),
-        },
     };
     if issues.0.is_empty() {
         Ok(settings)

@@ -1,0 +1,879 @@
+//! Scheduler behaviour with a scriptable executor: fan-out, partial results, retries,
+//! limits, exclusive operations, cancellation, restart recovery and schedule idempotence.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Condvar, Mutex as StdMutex};
+use std::time::Duration;
+
+use jiff::Timestamp;
+use uuid::Uuid;
+
+use super::*;
+use crate::config::{AuthSetting, ConfigFile, Loaded, SchedulerSection, Settings};
+use crate::domain::{BackendKind, Destination, Repository, Retention, SecretRef, Source};
+use crate::ops::RunState;
+
+#[derive(Default)]
+struct FakeState {
+    running: Vec<(OpKind, Uuid, Option<Uuid>)>,
+    /// (kind, repository, source, attempt) in start order.
+    started: Vec<(OpKind, Uuid, Option<Uuid>, u32)>,
+    max_per_repo: HashMap<Uuid, usize>,
+    max_per_source: HashMap<Uuid, usize>,
+    max_total: usize,
+    /// Jobs on these repositories block until released (or cancelled).
+    held: HashSet<Uuid>,
+    /// Scripted failures per repository, consumed in order.
+    fail: HashMap<Uuid, VecDeque<JobFailure>>,
+    /// Snapshots "committed" per run id, for reconciliation.
+    committed: HashMap<Uuid, String>,
+}
+
+#[derive(Default)]
+struct Fake {
+    s: StdMutex<FakeState>,
+    cv: Condvar,
+}
+
+impl Fake {
+    fn hold(&self, repo: Uuid) {
+        self.s.lock().unwrap().held.insert(repo);
+    }
+    fn release(&self, repo: Uuid) {
+        self.s.lock().unwrap().held.remove(&repo);
+        self.cv.notify_all();
+    }
+    fn fail(&self, repo: Uuid, f: JobFailure) {
+        self.s
+            .lock()
+            .unwrap()
+            .fail
+            .entry(repo)
+            .or_default()
+            .push_back(f);
+    }
+    fn started(&self) -> Vec<(OpKind, Uuid, Option<Uuid>, u32)> {
+        self.s.lock().unwrap().started.clone()
+    }
+    fn running(&self) -> usize {
+        self.s.lock().unwrap().running.len()
+    }
+}
+
+impl Executor for Fake {
+    fn execute(&self, input: &JobInput, ctx: &OpContext) -> Result<JobOutcome, JobFailure> {
+        let (kind, source) = match &input.job {
+            Job::Backup { source, .. } => (OpKind::Backup, Some(source.id)),
+            Job::Init { .. } => (OpKind::Init, None),
+            Job::Check { .. } => (OpKind::Check, None),
+        };
+        let repo = input.job.repository().id;
+        let mut s = self.s.lock().unwrap();
+        s.running.push((kind, repo, source));
+        s.started.push((kind, repo, source, input.attempt));
+        let on_repo = s.running.iter().filter(|r| r.1 == repo).count();
+        let m = s.max_per_repo.entry(repo).or_default();
+        *m = (*m).max(on_repo);
+        if let Some(src) = source {
+            let n = s.running.iter().filter(|r| r.2 == Some(src)).count();
+            let m = s.max_per_source.entry(src).or_default();
+            *m = (*m).max(n);
+        }
+        s.max_total = s.max_total.max(s.running.len());
+        while s.held.contains(&repo) && !ctx.cancel.is_cancelled() {
+            s = self
+                .cv
+                .wait_timeout(s, Duration::from_millis(20))
+                .unwrap()
+                .0;
+        }
+        let i = s
+            .running
+            .iter()
+            .position(|r| *r == (kind, repo, source))
+            .unwrap();
+        s.running.remove(i);
+        if ctx.cancel.is_cancelled() {
+            return Err(JobFailure::new(category::CANCELLED, "cancelled"));
+        }
+        if let Some(f) = s.fail.get_mut(&repo).and_then(VecDeque::pop_front) {
+            return Err(f);
+        }
+        let snapshot = format!("{:064x}", Uuid::new_v4().as_u128());
+        if let Job::Backup { run_id, .. } = &input.job {
+            s.committed.insert(*run_id, snapshot.clone());
+        }
+        Ok(JobOutcome {
+            snapshot_id: (kind == OpKind::Backup).then_some(snapshot),
+            result: crate::ops::OpResult {
+                item_errors: Some(0),
+                bytes_processed: Some(100),
+                ..Default::default()
+            },
+            identity: None,
+        })
+    }
+
+    fn find_run_snapshot(
+        &self,
+        _repository: &Repository,
+        _source_id: Uuid,
+        run_id: Uuid,
+    ) -> Result<Option<String>, JobFailure> {
+        Ok(self.s.lock().unwrap().committed.get(&run_id).cloned())
+    }
+}
+
+fn backend_error() -> JobFailure {
+    JobFailure {
+        category: "backend",
+        detail: Some("connection reset".into()),
+        retryable: true,
+    }
+}
+
+fn repo(name: &str) -> Repository {
+    Repository {
+        id: Uuid::new_v4(),
+        name: name.into(),
+        backend: BackendKind::Local,
+        location: format!("/repos/{name}"),
+        s3: None,
+        password: SecretRef::file("/run/secrets/pw"),
+        maintenance_cron: None,
+        check_cron: None,
+        keep_delete: "48h".into(),
+        maintenance_overlap: false,
+    }
+}
+
+fn source(name: &str, repos: &[&Repository]) -> Source {
+    Source {
+        id: Uuid::new_v4(),
+        name: name.into(),
+        enabled: true,
+        paths: vec![format!("/data/{name}").into()],
+        exclude: vec![],
+        cron: None,
+        timezone: "UTC".into(),
+        max_backup_age: None,
+        destinations: repos
+            .iter()
+            .map(|r| Destination {
+                repository_id: r.id,
+                enabled: true,
+                retention: Retention {
+                    last: Some(1),
+                    ..Default::default()
+                },
+                max_backup_age: None,
+            })
+            .collect(),
+    }
+}
+
+struct T {
+    _dir: tempfile::TempDir,
+    store: Store,
+    sched: Scheduler,
+    fake: Arc<Fake>,
+}
+
+async fn setup(file: ConfigFile) -> T {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).await.unwrap();
+    let fake = Arc::new(Fake::default());
+    let sched = scheduler_on(&store, file, dir.path(), fake.clone());
+    T {
+        _dir: dir,
+        store,
+        sched,
+        fake,
+    }
+}
+
+fn scheduler_on(
+    store: &Store,
+    file: ConfigFile,
+    dir: &std::path::Path,
+    fake: Arc<Fake>,
+) -> Scheduler {
+    let loaded = Loaded {
+        settings: Settings {
+            config_path: dir.join("config.toml"),
+            state_dir: dir.to_path_buf(),
+            listen: "127.0.0.1:0".parse().unwrap(),
+            log_level: "info".into(),
+            auth: AuthSetting::Insecure,
+            config_read_only: true,
+            public_liveness: false,
+        },
+        file,
+        revision: "test".into(),
+    };
+    Scheduler::new(
+        store.clone(),
+        Arc::new(ConfigService::new(&loaded)),
+        Arc::new(EventBus::default()),
+        Arc::new(Counters::default()),
+        fake,
+    )
+}
+
+fn limits(max_ops: u32, per_source: u32, per_repo: u32) -> SchedulerSection {
+    SchedulerSection {
+        max_operations: Some(max_ops),
+        max_backups_per_source: Some(per_source),
+        max_backups_per_repository: Some(per_repo),
+        retry_attempts: Some(3),
+        retry_delay: Some("1s".into()),
+    }
+}
+
+async fn eventually<F, Fut>(what: &str, mut f: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    for _ in 0..500 {
+        if f().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("timed out waiting for: {what}");
+}
+
+async fn run_state(store: &Store, id: Uuid) -> RunState {
+    store.run(id).await.unwrap().unwrap().state
+}
+
+async fn wait_run(store: &Store, id: Uuid) -> crate::ops::Run {
+    eventually("run finished", || async {
+        run_state(store, id).await.is_terminal()
+    })
+    .await;
+    store.run(id).await.unwrap().unwrap()
+}
+
+#[tokio::test]
+async fn one_destination_fails_other_succeeds_then_retry_only_failed() {
+    let (a, b) = (repo("a"), repo("b"));
+    let s = source("s", &[&a, &b]);
+    let t = setup(ConfigFile {
+        scheduler: limits(4, 2, 2),
+        repositories: vec![a.clone(), b.clone()],
+        sources: vec![s.clone()],
+        ..Default::default()
+    })
+    .await;
+    t.fake
+        .fail(b.id, JobFailure::new("credentials", "wrong password"));
+    let _loop = t.sched.start().await.unwrap();
+
+    let run = t
+        .sched
+        .enqueue_manual(s.id, &[], None)
+        .await
+        .unwrap()
+        .run_id;
+    let r = wait_run(&t.store, run).await;
+    assert_eq!(r.state, RunState::Partial);
+    let by_repo = |id| {
+        r.destinations
+            .iter()
+            .find(|d| d.repository_id == id)
+            .unwrap()
+    };
+    assert_eq!(by_repo(a.id).state, OpState::Succeeded);
+    assert!(by_repo(a.id).snapshot_id.is_some());
+    assert_eq!(by_repo(b.id).state, OpState::Failed);
+    assert_eq!(
+        by_repo(b.id).attempt,
+        1,
+        "credentials errors are not retried"
+    );
+    assert_eq!(
+        by_repo(b.id).error.as_ref().unwrap().category,
+        "credentials"
+    );
+
+    // Retry only the failed destination: repository A is not touched again.
+    let retry = t
+        .sched
+        .enqueue_manual(s.id, &[b.id], None)
+        .await
+        .unwrap()
+        .run_id;
+    let r2 = wait_run(&t.store, retry).await;
+    assert_eq!(r2.state, RunState::Succeeded);
+    assert_eq!(r2.destinations.len(), 1);
+    let a_runs = t.fake.started().iter().filter(|x| x.1 == a.id).count();
+    assert_eq!(a_runs, 1);
+    // The first run keeps its successful snapshot reference.
+    let r = t.store.run(run).await.unwrap().unwrap();
+    assert!(r.destinations.iter().any(|d| d.snapshot_id.is_some()));
+}
+
+#[tokio::test]
+async fn retryable_failures_back_off_and_retry_the_failed_destination_only() {
+    let (a, b) = (repo("a"), repo("b"));
+    let s = source("s", &[&a, &b]);
+    let t = setup(ConfigFile {
+        scheduler: limits(4, 2, 2),
+        repositories: vec![a.clone(), b.clone()],
+        sources: vec![s.clone()],
+        ..Default::default()
+    })
+    .await;
+    t.fake.fail(b.id, backend_error());
+    t.fake.fail(b.id, backend_error());
+    let _loop = t.sched.start().await.unwrap();
+    let run = t
+        .sched
+        .enqueue_manual(s.id, &[], None)
+        .await
+        .unwrap()
+        .run_id;
+
+    // After the first failure the destination waits for its retry; the run is not done.
+    eventually("retry_wait", || async {
+        let r = t.store.run(run).await.unwrap().unwrap();
+        r.destinations
+            .iter()
+            .any(|d| d.state == OpState::RetryWait && d.retry_at.is_some())
+    })
+    .await;
+    assert_eq!(run_state(&t.store, run).await, RunState::Running);
+
+    let r = wait_run(&t.store, run).await;
+    assert_eq!(r.state, RunState::Succeeded);
+    let b_op = r
+        .destinations
+        .iter()
+        .find(|d| d.repository_id == b.id)
+        .unwrap();
+    assert_eq!(b_op.attempt, 3);
+    let started = t.fake.started();
+    assert_eq!(started.iter().filter(|x| x.1 == a.id).count(), 1);
+    assert_eq!(
+        started
+            .iter()
+            .filter(|x| x.1 == b.id)
+            .map(|x| x.3)
+            .collect::<Vec<_>>(),
+        vec![1, 2, 3]
+    );
+}
+
+#[tokio::test]
+async fn retries_are_bounded() {
+    let a = repo("a");
+    let s = source("s", &[&a]);
+    let mut lim = limits(4, 2, 2);
+    lim.retry_attempts = Some(2);
+    let t = setup(ConfigFile {
+        scheduler: lim,
+        repositories: vec![a.clone()],
+        sources: vec![s.clone()],
+        ..Default::default()
+    })
+    .await;
+    for _ in 0..5 {
+        t.fake.fail(a.id, backend_error());
+    }
+    let _loop = t.sched.start().await.unwrap();
+    let run = t
+        .sched
+        .enqueue_manual(s.id, &[], None)
+        .await
+        .unwrap()
+        .run_id;
+    let r = wait_run(&t.store, run).await;
+    assert_eq!(r.state, RunState::Failed);
+    assert_eq!(r.destinations[0].attempt, 2);
+    assert_eq!(t.fake.started().len(), 2);
+}
+
+#[tokio::test]
+async fn concurrent_backups_to_one_repository_respect_limits() {
+    let r = repo("shared");
+    let srcs: Vec<Source> = (0..4).map(|i| source(&format!("s{i}"), &[&r])).collect();
+    let t = setup(ConfigFile {
+        scheduler: limits(8, 2, 2),
+        repositories: vec![r.clone()],
+        sources: srcs.clone(),
+        ..Default::default()
+    })
+    .await;
+    t.fake.hold(r.id);
+    let _loop = t.sched.start().await.unwrap();
+    let mut runs = vec![];
+    for s in &srcs {
+        runs.push(
+            t.sched
+                .enqueue_manual(s.id, &[], None)
+                .await
+                .unwrap()
+                .run_id,
+        );
+    }
+    eventually("two running", || async { t.fake.running() == 2 }).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(t.fake.running(), 2, "per-repository limit");
+    t.fake.release(r.id);
+    for run in runs {
+        assert_eq!(wait_run(&t.store, run).await.state, RunState::Succeeded);
+    }
+    assert_eq!(t.fake.s.lock().unwrap().max_per_repo[&r.id], 2);
+}
+
+#[tokio::test]
+async fn per_source_and_global_limits() {
+    let repos: Vec<Repository> = (0..4).map(|i| repo(&format!("r{i}"))).collect();
+    let refs: Vec<&Repository> = repos.iter().collect();
+    let s = source("s", &refs);
+    let other = source("o", &refs);
+    let t = setup(ConfigFile {
+        scheduler: limits(3, 2, 2),
+        repositories: repos.clone(),
+        sources: vec![s.clone(), other.clone()],
+        ..Default::default()
+    })
+    .await;
+    for r in &repos {
+        t.fake.hold(r.id);
+    }
+    let _loop = t.sched.start().await.unwrap();
+    let run1 = t
+        .sched
+        .enqueue_manual(s.id, &[], None)
+        .await
+        .unwrap()
+        .run_id;
+    let run2 = t
+        .sched
+        .enqueue_manual(other.id, &[], None)
+        .await
+        .unwrap()
+        .run_id;
+    eventually("three running", || async { t.fake.running() == 3 }).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(t.fake.running(), 3, "global limit");
+    for r in &repos {
+        t.fake.release(r.id);
+    }
+    assert_eq!(wait_run(&t.store, run1).await.state, RunState::Succeeded);
+    assert_eq!(wait_run(&t.store, run2).await.state, RunState::Succeeded);
+    let st = t.fake.s.lock().unwrap();
+    assert_eq!(st.max_per_source[&s.id], 2);
+    assert!(st.max_per_source[&other.id] <= 2);
+    assert!(st.max_total <= 3);
+}
+
+#[tokio::test]
+async fn independent_repositories_progress_during_a_check() {
+    let (a, b) = (repo("a"), repo("b"));
+    let sa = source("sa", &[&a]);
+    let sb = source("sb", &[&b]);
+    let t = setup(ConfigFile {
+        scheduler: limits(4, 2, 2),
+        repositories: vec![a.clone(), b.clone()],
+        sources: vec![sa.clone(), sb.clone()],
+        ..Default::default()
+    })
+    .await;
+    t.fake.hold(a.id);
+    let _loop = t.sched.start().await.unwrap();
+    let (check, _) = t
+        .sched
+        .enqueue_repository_op(OpKind::Check, a.id, OpParams::default())
+        .await
+        .unwrap();
+    eventually("check running", || async { t.fake.running() == 1 }).await;
+
+    let run_a = t
+        .sched
+        .enqueue_manual(sa.id, &[], None)
+        .await
+        .unwrap()
+        .run_id;
+    let run_b = t
+        .sched
+        .enqueue_manual(sb.id, &[], None)
+        .await
+        .unwrap()
+        .run_id;
+    // B is independent: it completes while A's check is still running.
+    assert_eq!(wait_run(&t.store, run_b).await.state, RunState::Succeeded);
+    assert_eq!(run_state(&t.store, run_a).await, RunState::Queued);
+    assert_eq!(
+        t.store.operation(check).await.unwrap().unwrap().state,
+        OpState::Running
+    );
+    t.fake.release(a.id);
+    assert_eq!(wait_run(&t.store, run_a).await.state, RunState::Succeeded);
+}
+
+#[tokio::test]
+async fn a_waiting_check_is_not_starved_by_new_backups() {
+    let a = repo("a");
+    let s1 = source("s1", &[&a]);
+    let s2 = source("s2", &[&a]);
+    let t = setup(ConfigFile {
+        scheduler: limits(4, 2, 2),
+        repositories: vec![a.clone()],
+        sources: vec![s1.clone(), s2.clone()],
+        ..Default::default()
+    })
+    .await;
+    t.fake.hold(a.id);
+    let _loop = t.sched.start().await.unwrap();
+    let run1 = t
+        .sched
+        .enqueue_manual(s1.id, &[], None)
+        .await
+        .unwrap()
+        .run_id;
+    eventually("backup running", || async { t.fake.running() == 1 }).await;
+    let (check, _) = t
+        .sched
+        .enqueue_repository_op(OpKind::Check, a.id, OpParams::default())
+        .await
+        .unwrap();
+    // The per-repository limit (2) would allow this backup, but the waiting check has
+    // reserved the repository.
+    let run2 = t
+        .sched
+        .enqueue_manual(s2.id, &[], None)
+        .await
+        .unwrap()
+        .run_id;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(t.fake.running(), 1);
+    t.fake.release(a.id);
+    wait_run(&t.store, run2).await;
+    let order: Vec<_> = t.fake.started().iter().map(|x| (x.0, x.2)).collect();
+    assert_eq!(
+        order,
+        vec![
+            (OpKind::Backup, Some(s1.id)),
+            (OpKind::Check, None),
+            (OpKind::Backup, Some(s2.id))
+        ]
+    );
+    assert_eq!(wait_run(&t.store, run1).await.state, RunState::Succeeded);
+    assert_eq!(
+        t.store.operation(check).await.unwrap().unwrap().state,
+        OpState::Succeeded
+    );
+}
+
+#[tokio::test]
+async fn one_logical_run_per_source_and_manual_runs_coalesce() {
+    let a = repo("a");
+    let s = source("s", &[&a]);
+    let t = setup(ConfigFile {
+        scheduler: limits(4, 2, 2),
+        repositories: vec![a.clone()],
+        sources: vec![s.clone()],
+        ..Default::default()
+    })
+    .await;
+    t.fake.hold(a.id);
+    let _loop = t.sched.start().await.unwrap();
+    let first = t.sched.enqueue_manual(s.id, &[], None).await.unwrap();
+    eventually("running", || async { t.fake.running() == 1 }).await;
+    let second = t.sched.enqueue_manual(s.id, &[], None).await.unwrap();
+    assert_eq!(second.disposition, Enqueued::Created);
+    let third = t.sched.enqueue_manual(s.id, &[], Some("k1")).await.unwrap();
+    assert_eq!(third.disposition, Enqueued::Coalesced);
+    assert_eq!(third.run_id, second.run_id);
+    let again = t.sched.enqueue_manual(s.id, &[], Some("k1")).await.unwrap();
+    assert_eq!(again.disposition, Enqueued::Idempotent);
+    assert_eq!(again.run_id, second.run_id);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    // The second run waits for the first even though limits would allow it.
+    assert_eq!(t.fake.running(), 1);
+    assert_eq!(run_state(&t.store, second.run_id).await, RunState::Queued);
+    t.fake.release(a.id);
+    wait_run(&t.store, first.run_id).await;
+    wait_run(&t.store, second.run_id).await;
+    assert_eq!(t.fake.started().len(), 2);
+}
+
+#[tokio::test]
+async fn cancellation_reports_the_actual_outcome() {
+    let a = repo("a");
+    let s = source("s", &[&a]);
+    let t = setup(ConfigFile {
+        scheduler: limits(4, 2, 2),
+        repositories: vec![a.clone()],
+        sources: vec![s.clone()],
+        ..Default::default()
+    })
+    .await;
+    t.fake.hold(a.id);
+    let _loop = t.sched.start().await.unwrap();
+    let run = t
+        .sched
+        .enqueue_manual(s.id, &[], None)
+        .await
+        .unwrap()
+        .run_id;
+    eventually("running", || async { t.fake.running() == 1 }).await;
+    let queued = t
+        .sched
+        .enqueue_manual(s.id, &[], None)
+        .await
+        .unwrap()
+        .run_id;
+    // A run that has not started is cancelled at once.
+    t.sched.cancel_run(queued).await.unwrap();
+    assert_eq!(run_state(&t.store, queued).await, RunState::Cancelled);
+
+    let op = t.store.run(run).await.unwrap().unwrap().destinations[0].id;
+    assert_eq!(
+        t.sched.cancel(op).await.unwrap(),
+        Some(OpState::CancelRequested)
+    );
+    assert_eq!(wait_run(&t.store, run).await.state, RunState::Cancelled);
+    assert_eq!(
+        t.store
+            .operation(op)
+            .await
+            .unwrap()
+            .unwrap()
+            .error
+            .unwrap()
+            .category,
+        "cancelled"
+    );
+    assert_eq!(
+        t.fake.started().len(),
+        1,
+        "a cancelled queued run never starts"
+    );
+}
+
+#[tokio::test]
+async fn restart_marks_running_operations_interrupted_and_reconciles_committed_ones() {
+    let (a, b) = (repo("a"), repo("b"));
+    let s = source("s", &[&a, &b]);
+    let file = ConfigFile {
+        scheduler: limits(4, 2, 2),
+        repositories: vec![a.clone(), b.clone()],
+        sources: vec![s.clone()],
+        ..Default::default()
+    };
+    let t = setup(file).await;
+    // Simulate a crash: both destinations were claimed (running) and the process died.
+    let (run, _) = t
+        .store
+        .enqueue_manual_run(s.id, &[a.id, b.id], None, 3)
+        .await
+        .unwrap();
+    let ops = t.store.run(run).await.unwrap().unwrap().destinations;
+    for o in &ops {
+        assert!(t.store.claim_op(o.id, "rev").await.unwrap());
+    }
+    assert_eq!(run_state(&t.store, run).await, RunState::Running);
+    // Repository A had committed the run's snapshot before the crash; B had not.
+    let committed = "c".repeat(64);
+    let sched = Scheduler::new(
+        t.store.clone(),
+        t.sched.0.config.clone(),
+        Arc::new(EventBus::default()),
+        Arc::new(Counters::default()),
+        Arc::new(FakeReconcile {
+            committed_repo: a.id,
+            snapshot: committed.clone(),
+        }),
+    );
+    let _loop = sched.start().await.unwrap();
+    let by = |r: &crate::ops::Run, id| {
+        r.destinations
+            .iter()
+            .find(|d| d.repository_id == id)
+            .cloned()
+            .unwrap()
+    };
+    eventually("reconciled", || async {
+        let r = t.store.run(run).await.unwrap().unwrap();
+        by(&r, a.id).state == OpState::Succeeded
+    })
+    .await;
+    let r = t.store.run(run).await.unwrap().unwrap();
+    assert!(by(&r, a.id).reconciled);
+    assert_eq!(
+        by(&r, a.id).snapshot_id.as_deref(),
+        Some(committed.as_str())
+    );
+    assert_eq!(by(&r, b.id).state, OpState::Interrupted);
+    assert_eq!(by(&r, b.id).error.unwrap().category, "interrupted");
+    // Never a false success: the run is partial, not succeeded.
+    assert_eq!(r.state, RunState::Partial);
+}
+
+/// Reconciliation-only executor: repository `committed_repo` holds the snapshot.
+struct FakeReconcile {
+    committed_repo: Uuid,
+    snapshot: String,
+}
+
+impl Executor for FakeReconcile {
+    fn execute(&self, _: &JobInput, _: &OpContext) -> Result<JobOutcome, JobFailure> {
+        Err(JobFailure::new(category::INTERNAL, "not used"))
+    }
+    fn find_run_snapshot(
+        &self,
+        repository: &Repository,
+        _: Uuid,
+        _: Uuid,
+    ) -> Result<Option<String>, JobFailure> {
+        Ok((repository.id == self.committed_repo).then(|| self.snapshot.clone()))
+    }
+}
+
+#[tokio::test]
+async fn scheduled_ticks_are_not_duplicated_across_restarts() {
+    let a = repo("a");
+    let mut s = source("s", &[&a]);
+    s.cron = Some("*/10 * * * *".into());
+    let file = ConfigFile {
+        scheduler: limits(4, 2, 2),
+        repositories: vec![a.clone()],
+        sources: vec![s.clone()],
+        ..Default::default()
+    };
+    let t = setup(file.clone()).await;
+    let at = |s: &str| s.parse::<Timestamp>().unwrap();
+    let runs = || async { t.store.runs(s.id, None, 100).await.unwrap() };
+
+    // First sight of the schedule: start counting, no backfill.
+    t.sched
+        .schedule_due(at("2026-03-01T00:05:00Z"))
+        .await
+        .unwrap();
+    assert!(runs().await.is_empty());
+    t.sched
+        .schedule_due(at("2026-03-01T00:09:59Z"))
+        .await
+        .unwrap();
+    assert!(runs().await.is_empty());
+    // Tick at 00:10.
+    t.sched
+        .schedule_due(at("2026-03-01T00:10:01Z"))
+        .await
+        .unwrap();
+    t.sched
+        .schedule_due(at("2026-03-01T00:10:02Z"))
+        .await
+        .unwrap();
+    let r = runs().await;
+    assert_eq!(r.len(), 1);
+    assert_eq!(
+        r[0].scheduled_for.as_deref(),
+        Some("2026-03-01T00:10:00.000000Z")
+    );
+
+    // "Restart": a new scheduler on the same database evaluates the same instant again.
+    let again = scheduler_on(&t.store, file.clone(), t._dir.path(), t.fake.clone());
+    again
+        .schedule_due(at("2026-03-01T00:10:03Z"))
+        .await
+        .unwrap();
+    assert_eq!(runs().await.len(), 1, "no duplicate after restart");
+
+    // Downtime spanning several ticks while the run is still queued: coalesced, and the
+    // schedule moves on to the latest instant.
+    again
+        .schedule_due(at("2026-03-01T00:45:00Z"))
+        .await
+        .unwrap();
+    assert_eq!(runs().await.len(), 1);
+    let (_, _, last) = t.store.schedule_state(s.id).await.unwrap().unwrap();
+    assert_eq!(last, "2026-03-01T00:40:00.000000Z");
+
+    // Once the queued run is done, the next tick creates exactly one new run. (Admission
+    // is driven by hand: the loop would evaluate schedules at the real current time.)
+    again.admit().await.unwrap();
+    wait_run(&t.store, r[0].id).await;
+    again
+        .schedule_due(at("2026-03-01T01:31:00Z"))
+        .await
+        .unwrap();
+    let r = runs().await;
+    assert_eq!(r.len(), 2);
+    assert_eq!(
+        r[0].scheduled_for.as_deref(),
+        Some("2026-03-01T01:30:00.000000Z")
+    );
+    assert_eq!(r[0].trigger, crate::ops::Trigger::Scheduled);
+}
+
+#[tokio::test]
+async fn shutdown_cancels_running_work_and_requeues_it() {
+    let a = repo("a");
+    let s = source("s", &[&a]);
+    let t = setup(ConfigFile {
+        scheduler: limits(4, 2, 2),
+        repositories: vec![a.clone()],
+        sources: vec![s.clone()],
+        ..Default::default()
+    })
+    .await;
+    t.fake.hold(a.id);
+    let lp = t.sched.start().await.unwrap();
+    let run = t
+        .sched
+        .enqueue_manual(s.id, &[], None)
+        .await
+        .unwrap()
+        .run_id;
+    eventually("running", || async { t.fake.running() == 1 }).await;
+    t.sched.shutdown(Duration::from_secs(5)).await;
+    lp.await.unwrap();
+    let r = t.store.run(run).await.unwrap().unwrap();
+    assert_eq!(
+        r.destinations[0].state,
+        OpState::Queued,
+        "requeued for the next start"
+    );
+    assert_eq!(
+        r.destinations[0].attempt, 0,
+        "a shutdown does not use up an attempt"
+    );
+    assert_eq!(r.state, RunState::Queued);
+    assert!(matches!(
+        t.sched.enqueue_manual(s.id, &[], None).await,
+        Err(SchedulerError::ShuttingDown)
+    ));
+}
+
+#[tokio::test]
+async fn removed_configuration_cancels_queued_work() {
+    let a = repo("a");
+    let s = source("s", &[&a]);
+    let t = setup(ConfigFile {
+        scheduler: limits(4, 2, 2),
+        repositories: vec![a.clone()],
+        sources: vec![],
+        ..Default::default()
+    })
+    .await;
+    // Queued for a source that is not (any longer) configured.
+    let (run, _) = t
+        .store
+        .enqueue_manual_run(s.id, &[a.id], None, 3)
+        .await
+        .unwrap();
+    let _loop = t.sched.start().await.unwrap();
+    let r = wait_run(&t.store, run).await;
+    assert_eq!(r.state, RunState::Cancelled);
+    assert_eq!(
+        r.destinations[0].error.as_ref().unwrap().category,
+        category::CONFIG_REMOVED
+    );
+    assert!(t.fake.started().is_empty());
+}
