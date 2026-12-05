@@ -11,6 +11,8 @@ This page describes what exists in the code today.
 | `src/engine/control.rs` | Cancellation token, progress state, `GuardedBackend`, `CancellableSource`. |
 | `src/engine/location.rs` | `RepoSpec`/`BackendSpec` (local, S3) and `Secret`, translated to backend options. |
 | `src/engine/error.rs` | `EngineError` with stable `ErrorCategory`. |
+| `src/engine/restore.rs` | Validated restore into a local directory: safe names, no duplicates, no symlinks in the way. |
+| `src/recovery/` | Snapshot path tokens, restore target rules, shared cache of indexed repository handles. |
 | `src/domain.rs` | Sources, repositories, destinations, retention; validation rules. Also the TOML/API schema. |
 | `src/config.rs` | Config file, settings precedence, atomic writes, `ConfigService` (single writer, revisions, reload). |
 | `src/secret.rs` | Resolves secret references (file/env) and builds engine `RepoSpec`s. |
@@ -36,8 +38,11 @@ request → access log → security headers → body limit (256 KiB) → auth �
   without locks. Writes take a mutex, re-check the file on disk, apply the change to a copy,
   validate everything, write atomically, then swap. Audit events and revisions go to SQLite
   afterwards (a failed audit write is logged, not returned: the change already happened).
-- Engine calls from handlers (repository test) run on dedicated threads bounded by a
-  semaphore whose permit moves into the thread.
+- Engine calls from handlers (repository test, browsing, downloads) run on dedicated
+  threads bounded by a semaphore or a scheduler read lease that moves into the thread.
+  Browsing and downloads share cached indexed handles (`recovery::cache`), revalidated by
+  listing the repository's index files; exclusive operations wait for read leases and new
+  reads are refused while one waits (ADR 0007).
 
 ## Scheduler
 
@@ -55,7 +60,8 @@ cron tick / POST runs ─► runs + operations (SQLite, queued)
 - The database is the queue; the in-memory table only lists live worker threads.
 - Startup: `running` rows become `interrupted`, then a thread looks for committed
   snapshots by run tag (reconciliation). Shutdown: stop admission, cancel workers, wait
-  30 s, requeue cancelled ones.
+  30 s, requeue cancelled ones (restores become `interrupted` instead: they may have left
+  partial output).
 - Health and metrics read cached evidence only (operation outcomes, connectivity results);
   they never open a repository.
 
@@ -76,6 +82,9 @@ cron tick / POST runs ─► runs + operations (SQLite, queued)
 - Ids are full 64-char hex. Paths inside snapshots are validated (no `..`, no NUL) and
   resolved by walking snapshot trees, never the host filesystem. Downloads only serve
   regular files; symlinks are not followed.
+- `IndexedRepo` read methods take `&self` and may be shared between threads; a shared
+  handle uses a never-cancelled context, so `stream_file` takes its own cancel token.
+  `restore_into` validates the whole selection and the target before writing (ADR 0007).
 
 See ADR 0002 for which operations may run concurrently and ADR 0003 for cancellation and
 panic semantics.

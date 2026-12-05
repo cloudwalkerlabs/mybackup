@@ -93,6 +93,35 @@ does not duplicate scheduled ticks ✅ or report false success ✅. Decisions:
   the 30 s grace (ADR 0003) and is then reconciled on the next start.
 - Counters reset on restart; SSE has no replay (clients refetch after `resync`).
 
-## M3–M6
+## M3 — recovery API: complete (2026-12-05)
+
+Gate (PLAN.md §14): restore full/selected snapshots with checksums ✅ · large file
+streaming has bounded memory ✅ · malicious paths/symlinks cannot escape ✅ · interrupted
+restore is reported accurately ✅. Decisions: [ADR 0007](adr/0007-recovery-api.md).
+
+| Item | Result | Evidence |
+|---|---|---|
+| Snapshot lists (repository, source grouped by repository, detail) | ✅ newest first, cursor paging, external snapshots included (`managed: false`) | `snapshots_are_listed_per_repository_and_per_source` |
+| Lazy tree | ✅ immediate children, sorted by raw bytes, paged; lossless tokens for non-UTF-8 names; cached indexed handle revalidated by index listing | `tree_is_lazy_paginated_and_lossless`, `recovery::tests` |
+| File download | ✅ regular files only, 256 KiB chunks with backpressure, `Content-Length`, safe `Content-Disposition`, cut short on failure | `files_download_byte_exact_and_only_regular_files` |
+| Bounded memory | ✅ 256 MiB file to a slow client: +85 MiB RSS (flat ~70 MiB for 64–384 MiB) | `tests/streaming.rs` |
+| Restore preview | ✅ counts, bytes, conflicts, free space, unsafe entries; no writes | `full_and_selected_restores_are_byte_exact` |
+| Async restore | ✅ queued `restore` operation, `Idempotency-Key`, `max_restores` (default 1), never retried | `restores_are_limited_run_beside_backups_and_are_never_requeued` |
+| Full / selected / non-UTF-8 restores | ✅ byte-exact, modes and symlinks preserved, local and S3 | `full_and_selected_restores_are_byte_exact`, `s3_snapshot_browse_download_and_restore` |
+| Safe paths | ✅ traversal/NUL rejected; targets confined to the restore root; symlinks in the target refused; crafted snapshots (symlink/dir name clash, `..`, `a/b` names) refused with nothing written | `restore_requests_cannot_escape_the_restore_root`, `restore_refuses_*`, `overwrite_refuses_symlinks_*` |
+| Cancellation / interruption | ✅ cancel → `cancelled`; shutdown → `interrupted` (partial output reported, not requeued); crash → `interrupted` at start | `cancelled_restore_reports_cancelled`, scheduler tests |
+| Reads vs exclusive operations | ✅ checks wait for running reads; new reads refused (`409 repository_busy`) while a check runs or waits | `reads_hold_off_exclusive_operations_*`, `reads_are_refused_during_a_check_*` |
+
+### Carried forward / open
+
+- **Not yet done:** HTTP `Range`, restore to the original location (intentionally not
+  offered), cleanup of partial restore output (manual).
+- **Restore memory** still ~1.3 GiB per restore (Rustic's fixed 20 reader threads);
+  `max_restores` defaults to 1.
+- Each cached browse handle holds a full index; measure with large repositories (open since
+  M0) before raising the cache size (2).
+- Ownership is only restored when the service runs as root.
+
+## M4–M6
 
 Not started.
