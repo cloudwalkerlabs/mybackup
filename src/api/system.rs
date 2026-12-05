@@ -22,6 +22,8 @@ pub struct Info {
     /// When true, configuration changes through the API are refused.
     pub config_read_only: bool,
     pub config_revision: String,
+    /// Directory restores are written below; absent when restores are disabled.
+    pub restore_root: Option<String>,
 }
 
 /// Version, capabilities and modes.
@@ -37,6 +39,7 @@ pub async fn info(State(st): State<AppState>) -> (HeaderMap, Json<Info>) {
             auth_mode: st.settings().auth.mode(),
             config_read_only: st.config().read_only(),
             config_revision: cur.revision.clone(),
+            restore_root: st.config().restore_root().map(|p| p.display().to_string()),
         }),
     )
 }

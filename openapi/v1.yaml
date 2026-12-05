@@ -214,7 +214,7 @@ paths:
       tags:
       - repositories
       summary: List repositories with credential and identity status.
-      operationId: list_all
+      operationId: repositories_list_all
       responses:
         '200':
           content:
@@ -225,7 +225,7 @@ paths:
       tags:
       - repositories
       summary: Register a repository (does not create or modify storage).
-      operationId: create
+      operationId: repositories_create
       requestBody:
         content:
           application/json:
@@ -258,7 +258,7 @@ paths:
       tags:
       - repositories
       summary: Get a repository.
-      operationId: get
+      operationId: repositories_get
       parameters:
       - name: id
         in: path
@@ -283,7 +283,7 @@ paths:
       summary: |-
         Remove a repository from the configuration. Its stored backups are not touched.
         Refused while any source still has a destination in it.
-      operationId: delete
+      operationId: repositories_delete
       parameters:
       - name: id
         in: path
@@ -309,7 +309,7 @@ paths:
       summary: |-
         Update a repository's name, credential references, schedules, deletion grace or
         sharing.
-      operationId: update
+      operationId: repositories_update
       parameters:
       - name: id
         in: path
@@ -549,7 +549,7 @@ paths:
       summary: |-
         All snapshots of a repository, including external ones, newest first. Read from the
         repository (the repository is authoritative; nothing is cached in the database).
-      operationId: list
+      operationId: snapshots_list
       parameters:
       - name: id
         in: path
@@ -612,7 +612,7 @@ paths:
       tags:
       - snapshots
       summary: Snapshot metadata.
-      operationId: get
+      operationId: snapshots_get
       parameters:
       - name: id
         in: path
@@ -934,7 +934,7 @@ paths:
       tags:
       - runs
       summary: A run with its destination operations.
-      operationId: get
+      operationId: runs_get
       parameters:
       - name: id
         in: path
@@ -984,7 +984,7 @@ paths:
       tags:
       - sources
       summary: List sources.
-      operationId: list_all
+      operationId: sources_list_all
       responses:
         '200':
           content:
@@ -995,7 +995,7 @@ paths:
       tags:
       - sources
       summary: Create a source.
-      operationId: create
+      operationId: sources_create
       requestBody:
         content:
           application/json:
@@ -1035,7 +1035,7 @@ paths:
       tags:
       - sources
       summary: Get a source.
-      operationId: get
+      operationId: sources_get
       parameters:
       - name: id
         in: path
@@ -1058,7 +1058,7 @@ paths:
       tags:
       - sources
       summary: Remove a source from the configuration. Existing snapshots are kept.
-      operationId: delete
+      operationId: sources_delete
       parameters:
       - name: id
         in: path
@@ -1082,7 +1082,7 @@ paths:
       tags:
       - sources
       summary: Update a source (destinations are edited through their own endpoints).
-      operationId: update
+      operationId: sources_update
       parameters:
       - name: id
         in: path
@@ -1344,7 +1344,7 @@ paths:
       tags:
       - runs
       summary: Run history of a source with destination results, newest first.
-      operationId: list
+      operationId: runs_list
       parameters:
       - name: id
         in: path
@@ -1777,6 +1777,11 @@ components:
           type: string
         name:
           type: string
+        restore_root:
+          type:
+          - string
+          - 'null'
+          description: Directory restores are written below; absent when restores are disabled.
         version:
           type: string
     Issue:
@@ -2049,10 +2054,10 @@ components:
         name:
           type: string
         password:
-          $ref: '#/components/schemas/SecretRef'
+          $ref: '#/components/schemas/SecretInput'
         s3:
           oneOf:
-          - $ref: '#/components/schemas/S3Options'
+          - $ref: '#/components/schemas/NewS3Options'
           - type: 'null'
         shared:
           type: boolean
@@ -2062,6 +2067,27 @@ components:
           - string
           - 'null'
           description: IANA time zone for the schedules; defaults to `UTC`.
+      additionalProperties: false
+    NewS3Options:
+      type: object
+      description: S3 options of a new repository; the secret key may be given as a value.
+      required:
+      - endpoint
+      - access_key_id
+      - secret_access_key
+      properties:
+        access_key_id:
+          type: string
+        endpoint:
+          type: string
+          description: Endpoint URL, e.g. `https://s3.eu-central-1.amazonaws.com`.
+        region:
+          type:
+          - string
+          - 'null'
+          description: Defaults to `us-east-1`.
+        secret_access_key:
+          $ref: '#/components/schemas/SecretInput'
       additionalProperties: false
     NewSource:
       type: object
@@ -2886,7 +2912,7 @@ components:
           - 'null'
         password:
           oneOf:
-          - $ref: '#/components/schemas/SecretRef'
+          - $ref: '#/components/schemas/SecretInput'
           - type: 'null'
         s3_access_key_id:
           type:
@@ -2898,7 +2924,7 @@ components:
           - 'null'
         s3_secret_access_key:
           oneOf:
-          - $ref: '#/components/schemas/SecretRef'
+          - $ref: '#/components/schemas/SecretInput'
           - type: 'null'
         shared:
           type:
@@ -3313,6 +3339,27 @@ components:
           type: integer
           format: int64
           minimum: 0
+    SecretInput:
+      type: object
+      description: |-
+        A secret: a reference (`file` or `env`), or a `value` that the server stores in a
+        0600 file under `<state dir>/secrets/` and references by path. Set exactly one.
+        Values are never returned or logged.
+      properties:
+        env:
+          type:
+          - string
+          - 'null'
+        file:
+          type:
+          - string
+          - 'null'
+        value:
+          type:
+          - string
+          - 'null'
+          format: password
+      additionalProperties: false
     SecretRef:
       type: object
       description: Where a secret value comes from. Exactly one field must be set.

@@ -218,6 +218,37 @@ impl Modify for BasicAuth {
             "basic",
             SecurityScheme::Http(HttpBuilder::new().scheme(HttpAuthScheme::Basic).build()),
         );
+        unique_operation_ids(openapi);
+    }
+}
+
+/// Operation ids default to handler names, which repeat across modules (`get`, `list`).
+/// Repeated ones are qualified with the operation's tag so generated clients stay valid.
+fn unique_operation_ids(openapi: &mut utoipa::openapi::OpenApi) {
+    use utoipa::openapi::path::{Operation, PathItem};
+    fn ops(item: &mut PathItem) -> impl Iterator<Item = &mut Operation> {
+        [
+            item.get.as_mut(),
+            item.put.as_mut(),
+            item.post.as_mut(),
+            item.delete.as_mut(),
+            item.patch.as_mut(),
+        ]
+        .into_iter()
+        .flatten()
+    }
+    let mut seen = std::collections::HashMap::<String, usize>::new();
+    for op in openapi.paths.paths.values_mut().flat_map(ops) {
+        if let Some(id) = &op.operation_id {
+            *seen.entry(id.clone()).or_default() += 1;
+        }
+    }
+    for op in openapi.paths.paths.values_mut().flat_map(ops) {
+        if let (Some(id), Some(tag)) = (&op.operation_id, op.tags.as_ref().and_then(|t| t.first()))
+            && seen[id] > 1
+        {
+            op.operation_id = Some(format!("{tag}_{id}"));
+        }
     }
 }
 

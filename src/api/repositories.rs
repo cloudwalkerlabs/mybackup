@@ -1,6 +1,7 @@
 //! Repositories. Removing configuration never deletes backup data; `backend` and
 //! `location` are immutable through the API (register a new repository instead).
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use axum::Json;
@@ -32,8 +33,8 @@ pub struct NewRepository {
     pub name: String,
     pub backend: BackendKind,
     pub location: String,
-    pub s3: Option<S3Options>,
-    pub password: SecretRef,
+    pub s3: Option<NewS3Options>,
+    pub password: SecretInput,
     pub maintenance_cron: Option<String>,
     pub check_cron: Option<String>,
     /// Scheduled checks also read all pack data.
@@ -48,15 +49,118 @@ pub struct NewRepository {
     pub shared: bool,
 }
 
+/// S3 options of a new repository; the secret key may be given as a value.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NewS3Options {
+    /// Endpoint URL, e.g. `https://s3.eu-central-1.amazonaws.com`.
+    pub endpoint: String,
+    /// Defaults to `us-east-1`.
+    pub region: Option<String>,
+    pub access_key_id: String,
+    pub secret_access_key: SecretInput,
+}
+
+/// A secret: a reference (`file` or `env`), or a `value` that the server stores in a
+/// 0600 file under `<state dir>/secrets/` and references by path. Set exactly one.
+/// Values are never returned or logged.
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SecretInput {
+    #[schema(value_type = Option<String>)]
+    pub file: Option<PathBuf>,
+    pub env: Option<String>,
+    #[schema(format = Password)]
+    pub value: Option<String>,
+}
+
+impl std::fmt::Debug for SecretInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecretInput")
+            .field("file", &self.file)
+            .field("env", &self.env)
+            .field("value", &self.value.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+/// Directory (under the state directory) holding secrets given as values.
+pub const MANAGED_SECRETS_DIR: &str = "secrets";
+
+/// Resolves a [`SecretInput`] to a reference, storing a given value as
+/// `<state dir>/secrets/<repository id>.<name>.<nonce>` (a fresh file, so a failed change
+/// never clobbers the active secret). Returns the reference and the file
+/// written, if any (to remove when the configuration change fails).
+fn store_secret(
+    st: &AppState,
+    input: SecretInput,
+    repo: Uuid,
+    name: &str,
+    field: &str,
+) -> Result<(SecretRef, Option<PathBuf>), ApiError> {
+    let invalid = |message: &str| {
+        ApiError::from(ConfigError::Invalid(vec![domain::Issue {
+            field: field.into(),
+            message: message.into(),
+        }]))
+    };
+    let Some(value) = input.value else {
+        return Ok((
+            SecretRef {
+                file: input.file,
+                env: input.env,
+            },
+            None,
+        ));
+    };
+    if input.file.is_some() || input.env.is_some() {
+        return Err(invalid("set exactly one of \"file\", \"env\" or \"value\""));
+    }
+    let value = value.trim_end_matches(['\n', '\r']);
+    if value.is_empty() {
+        return Err(invalid("must not be empty"));
+    }
+    if st.config().read_only() {
+        return Err(ConfigError::ReadOnly.into());
+    }
+    let dir = st.settings().state_dir.join(MANAGED_SECRETS_DIR);
+    let path = dir.join(format!("{repo}.{name}.{}", Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir)
+        .and_then(|()| {
+            std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        })
+        .map_err(|e| {
+            tracing::error!(error = %e, "cannot create the managed secrets directory");
+            ApiError::internal()
+        })?;
+    crate::config::write_atomic(&path, value.as_bytes()).map_err(|e| {
+        tracing::error!(error = %e, "cannot store a secret");
+        ApiError::internal()
+    })?;
+    Ok((SecretRef::file(&path), Some(path)))
+}
+
+/// Removes managed secret files (best effort) that are no longer referenced.
+fn remove_managed(st: &AppState, refs: &[&SecretRef]) {
+    let dir = st.settings().state_dir.join(MANAGED_SECRETS_DIR);
+    for r in refs {
+        if let Some(f) = &r.file
+            && f.parent() == Some(dir.as_path())
+        {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+}
+
 /// Partial update. Absent fields are kept; `null` clears optional fields.
 /// `backend` and `location` cannot be changed.
 #[derive(Debug, Default, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RepositoryPatch {
     pub name: Option<String>,
-    pub password: Option<SecretRef>,
+    pub password: Option<SecretInput>,
     pub s3_access_key_id: Option<String>,
-    pub s3_secret_access_key: Option<SecretRef>,
+    pub s3_secret_access_key: Option<SecretInput>,
     pub s3_region: Option<String>,
     #[serde(default, deserialize_with = "double_option")]
     #[schema(value_type = Option<String>, nullable)]
@@ -193,13 +297,52 @@ pub async fn create(
     if_match: IfMatch,
     ApiJson(b): ApiJson<NewRepository>,
 ) -> Result<(StatusCode, HeaderMap, Json<RepositoryView>), ApiError> {
+    let id = b.id.unwrap_or_else(Uuid::new_v4);
+    let mut written = vec![];
+    let result = create_inner(&st, if_match, id, b, &mut written).await;
+    if result.is_err() {
+        for f in &written {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+    result
+}
+
+async fn create_inner(
+    st: &AppState,
+    if_match: IfMatch,
+    id: Uuid,
+    b: NewRepository,
+    written: &mut Vec<PathBuf>,
+) -> Result<(StatusCode, HeaderMap, Json<RepositoryView>), ApiError> {
+    let (password, f) = store_secret(st, b.password, id, "password", "password")?;
+    written.extend(f);
+    let s3 = match b.s3 {
+        Some(o) => {
+            let (secret_access_key, f) = store_secret(
+                st,
+                o.secret_access_key,
+                id,
+                "s3-secret-access-key",
+                "s3.secret_access_key",
+            )?;
+            written.extend(f);
+            Some(S3Options {
+                endpoint: o.endpoint,
+                region: o.region.unwrap_or_else(|| "us-east-1".into()),
+                access_key_id: o.access_key_id,
+                secret_access_key,
+            })
+        }
+        None => None,
+    };
     let repo = Repository {
-        id: b.id.unwrap_or_else(Uuid::new_v4),
+        id,
         name: b.name,
         backend: b.backend,
         location: b.location,
-        s3: b.s3,
-        password: b.password,
+        s3,
+        password,
         maintenance_cron: b.maintenance_cron,
         check_cron: b.check_cron,
         keep_delete: b
@@ -275,24 +418,46 @@ pub async fn update(
     State(st): State<AppState>,
     ApiPath(id): ApiPath<Uuid>,
     if_match: IfMatch,
-    ApiJson(p): ApiJson<RepositoryPatch>,
+    ApiJson(mut p): ApiJson<RepositoryPatch>,
 ) -> Result<(HeaderMap, Json<RepositoryView>), ApiError> {
     let prefix = format!("repositories[{}]", find(&st.config().current().file, id)?);
-    let (active, repo) = st
+    let mut written = vec![];
+    let password = match p.password.take() {
+        Some(v) => {
+            let (r, f) = store_secret(&st, v, id, "password", "password")?;
+            written.extend(f);
+            Some(r)
+        }
+        None => None,
+    };
+    let s3_secret = match p.s3_secret_access_key.take() {
+        Some(v) => match store_secret(&st, v, id, "s3-secret-access-key", "s3_secret_access_key") {
+            Ok((r, f)) => {
+                written.extend(f);
+                Some(r)
+            }
+            Err(e) => {
+                for f in &written {
+                    let _ = std::fs::remove_file(f);
+                }
+                return Err(e);
+            }
+        },
+        None => None,
+    };
+    let result = st
         .config()
         .update(if_match.0.as_deref(), move |f| {
             let i = find(f, id)?;
             let r = &mut f.repositories[i];
+            let mut replaced = vec![];
             if let Some(v) = p.name {
                 r.name = v;
             }
-            if let Some(v) = p.password {
-                r.password = v;
+            if let Some(v) = password {
+                replaced.push(std::mem::replace(&mut r.password, v));
             }
-            if p.s3_access_key_id.is_some()
-                || p.s3_secret_access_key.is_some()
-                || p.s3_region.is_some()
-            {
+            if p.s3_access_key_id.is_some() || s3_secret.is_some() || p.s3_region.is_some() {
                 let Some(s3) = r.s3.as_mut() else {
                     return Err(ConfigError::Conflict {
                         code: "not_s3",
@@ -302,8 +467,8 @@ pub async fn update(
                 if let Some(v) = p.s3_access_key_id {
                     s3.access_key_id = v;
                 }
-                if let Some(v) = p.s3_secret_access_key {
-                    s3.secret_access_key = v;
+                if let Some(v) = s3_secret {
+                    replaced.push(std::mem::replace(&mut s3.secret_access_key, v));
                 }
                 if let Some(v) = p.s3_region {
                     s3.region = v;
@@ -327,10 +492,20 @@ pub async fn update(
             if let Some(v) = p.shared {
                 r.shared = v;
             }
-            Ok(r.clone())
+            Ok((r.clone(), replaced))
         })
         .await
-        .map_err(relative_to(prefix))?;
+        .map_err(relative_to(prefix));
+    let (active, (repo, replaced)) = match result {
+        Ok(v) => v,
+        Err(e) => {
+            for f in &written {
+                let _ = std::fs::remove_file(f);
+            }
+            return Err(e);
+        }
+    };
+    remove_managed(&st, &replaced.iter().collect::<Vec<_>>());
     st.config_changed(
         "repository.update",
         ("repository", id),
@@ -355,7 +530,7 @@ pub async fn delete(
     ApiPath(id): ApiPath<Uuid>,
     if_match: IfMatch,
 ) -> Result<(StatusCode, HeaderMap), ApiError> {
-    let (active, name) = st
+    let (active, removed) = st
         .config()
         .update(if_match.0.as_deref(), move |f| {
             let i = find(f, id)?;
@@ -374,9 +549,13 @@ pub async fn delete(
                     ),
                 });
             }
-            Ok(f.repositories.remove(i).name)
+            Ok(f.repositories.remove(i))
         })
         .await?;
+    let mut refs = vec![&removed.password];
+    refs.extend(removed.s3.as_ref().map(|s| &s.secret_access_key));
+    remove_managed(&st, &refs);
+    let name = removed.name;
     st.store().delete_identity(&id.to_string()).await?;
     st.config_changed(
         "repository.delete",
