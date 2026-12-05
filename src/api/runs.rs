@@ -181,6 +181,7 @@ pub async fn trigger(
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct PageQuery {
     /// Maximum number of items (1–200, default 50), newest first.
     pub limit: Option<u32>,
@@ -261,6 +262,7 @@ pub async fn cancel_run(
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct OperationQuery {
     pub state: Option<OpState>,
     pub kind: Option<OpKind>,

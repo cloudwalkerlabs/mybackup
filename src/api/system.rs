@@ -70,6 +70,7 @@ pub async fn reload(
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct AuditQuery {
     /// Maximum number of events (1–500, default 50), newest first.
     pub limit: Option<u32>,

@@ -292,6 +292,7 @@ fn bad_path(msg: String) -> ApiError {
 // ---- Snapshot lists -----------------------------------------------------------------------
 
 #[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct SnapshotQuery {
     /// Only snapshots of this source.
     pub source_id: Option<Uuid>,
@@ -371,6 +372,7 @@ pub async fn get(
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct SourceSnapshotQuery {
     /// Only this destination repository.
     pub repository_id: Option<Uuid>,
@@ -473,6 +475,7 @@ pub async fn list_for_source(
 // ---- Tree -------------------------------------------------------------------------------
 
 #[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct PathQuery {
     /// Path inside the snapshot (UTF-8), e.g. `/data/apps`. Default `/`.
     pub path: Option<String>,
@@ -481,6 +484,7 @@ pub struct PathQuery {
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct TreeQuery {
     /// Path inside the snapshot (UTF-8), e.g. `/data/apps`. Default `/`.
     pub path: Option<String>,
