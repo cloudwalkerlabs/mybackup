@@ -2656,13 +2656,13 @@ components:
       - packs_repacked
       - marked_packs_deleted
       - marked_packs_recovered
-      - bytes_unreferenced
+      - bytes_unused
       - keep_delete
       properties:
-        bytes_unreferenced:
+        bytes_unused:
           type: integer
           format: int64
-          description: Bytes no snapshot references.
+          description: Bytes of data no snapshot references (freed once the marked packs are deleted).
           minimum: 0
         keep_delete:
           type: string

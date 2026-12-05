@@ -310,7 +310,7 @@ impl Executor for EngineExecutor {
                             packs_repacked: s.packs_to_repack,
                             marked_packs_deleted: s.marked_packs_to_remove,
                             marked_packs_recovered: s.marked_packs_to_recover,
-                            bytes_unreferenced: s.bytes_unreferenced,
+                            bytes_unused: s.bytes_unused,
                             keep_delete: repository.keep_delete.clone(),
                         }),
                         ..identity_result(&info)

@@ -253,6 +253,7 @@ async fn approved_retention_and_prune_keep_other_sources_and_unmanaged_snapshots
         "forgotten data became unreferenced: {pr}"
     );
     assert_eq!(pr["marked_packs_deleted"], 0, "deletion is deferred");
+    assert!(pr["bytes_unused"].as_u64().unwrap() > 0, "{pr}");
     assert!(
         t.pack_files() >= packs_before,
         "no pack file deleted within keep_delete ({} → {})",

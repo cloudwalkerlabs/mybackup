@@ -383,8 +383,8 @@ pub struct PruneResult {
     pub marked_packs_deleted: u64,
     /// Packs marked by an earlier prune that are referenced again and were recovered.
     pub marked_packs_recovered: u64,
-    /// Bytes no snapshot references.
-    pub bytes_unreferenced: u64,
+    /// Bytes of data no snapshot references (freed once the marked packs are deleted).
+    pub bytes_unused: u64,
     /// Deletion grace used, e.g. `48h`.
     pub keep_delete: String,
 }
