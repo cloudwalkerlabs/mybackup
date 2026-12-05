@@ -184,7 +184,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
             url,
         } => runtime()?.block_on(backup(&o, url, &source, &repositories, wait)),
         Command::Version => {
-            println!("backup-manager {}", env!("CARGO_PKG_VERSION"));
+            println!(
+                "backup-manager {} (state schema {})",
+                env!("CARGO_PKG_VERSION"),
+                backup_manager::store::schema_version()
+            );
             Ok(ExitCode::SUCCESS)
         }
         Command::Engine(args) => {
