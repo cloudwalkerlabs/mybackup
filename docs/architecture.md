@@ -16,9 +16,10 @@ This page describes what exists in the code today.
 | `src/domain.rs` | Sources, repositories, destinations, retention; validation rules. Also the TOML/API schema. |
 | `src/config.rs` | Config file, settings precedence, atomic writes, `ConfigService` (single writer, revisions, reload). |
 | `src/secret.rs` | Resolves secret references (file/env) and builds engine `RepoSpec`s. |
-| `src/store/` | SQLite state (SQLx) and migrations in `migrations/`; `runs.rs`: queue, history, evidence. |
+| `src/store/` | SQLite state (SQLx) and migrations in `migrations/`; `runs.rs`: queue, history, evidence; `maintenance.rs`: repository schedules, maintenance block. |
+| `src/maintenance.rs` | Retention planning per repository (scopes, last complete snapshot, approval revalidation). |
 | `src/ops.rs` | Runs and operations: kinds, states, run aggregation, failure categories. |
-| `src/scheduler/` | Cron ticks, admission under limits, worker threads, retries, cancel, recovery, shutdown. `exec.rs` is its only engine caller. |
+| `src/scheduler/` | Source and repository cron ticks, admission under limits (maintenance gate), worker threads, retries, cancel, recovery, shutdown. `exec.rs` is its only engine caller. |
 | `src/events.rs` | In-process broadcast bus behind `GET /api/v1/events` (SSE). |
 | `src/metrics.rs` | `/metrics` exposition and in-memory counters. |
 | `src/auth.rs` | Basic auth, failed-login limiter, CSRF checks. |
@@ -48,7 +49,7 @@ request → access log → security headers → body limit (256 KiB) → auth �
 
 ```
 cron tick / POST runs ─► runs + operations (SQLite, queued)
-                              │  admission pass (FIFO; limits; exclusive init/check;
+                              │  admission pass (FIFO; limits; exclusive init/check/forget/prune;
                               ▼  one run per source)
                      claim (BEGIN IMMEDIATE) ─► dedicated thread ─► Executor ─► engine
                               │                        │ progress polled 1 s, persisted 5 s

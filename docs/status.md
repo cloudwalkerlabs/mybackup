@@ -87,6 +87,7 @@ does not duplicate scheduled ticks ✅ or report false success ✅. Decisions:
 
 - **Checks** are manual (`POST /repositories/{id}/checks`); scheduling them, forget and
   prune with conservative admission are M4. Admission already treats them as exclusive.
+  (Done in M4.)
 - **Rustic cache** is not used yet (each operation reads indexes from the repository);
   measure with large indexes before enabling it.
 - **Shutdown** cancels instead of draining (ADR 0006); a hung backend call can still outlive
@@ -122,6 +123,32 @@ restore is reported accurately ✅. Decisions: [ADR 0007](adr/0007-recovery-api.
   M0) before raising the cache size (2).
 - Ownership is only restored when the service runs as root.
 
-## M4–M6
+## M4 — retention and repository maintenance: complete (2026-12-05)
+
+Gate (PLAN.md §14): preserve other sources/unowned snapshots ✅ · no simultaneous
+destructive operations ✅ · backup and restore still work after prune/check ✅ ·
+maintenance cannot starve ✅. Optional overlap stays out of v1 (ADR 0002). Decisions:
+[ADR 0008](adr/0008-retention-and-maintenance.md).
+
+| Item | Result | Evidence |
+|---|---|---|
+| Scoped retention | ✅ per enabled destination, by source tag only; unmanaged (external, removed source, disabled destination) never forgotten; newest complete snapshot always kept | `maintenance::tests`, `approved_retention_and_prune_keep_other_sources_and_unmanaged_snapshots` |
+| Preview | ✅ `POST /repositories/{id}/maintenance/preview`: per-snapshot keep/forget with reasons, unmanaged count, prune estimate, notices; no writes | same |
+| Approved maintenance | ✅ `POST /repositories/{id}/maintenance` queues `forget` then `prune`; approved ids revalidated at run time; `Idempotency-Key`; audited | same, `maintenance_requests_are_validated_…` |
+| Deferred deletion | ✅ prune only marks (`keep_delete` ≥ 23h); no pack file deleted by the first prune; metadata and full checks pass after | `tests/maintenance.rs` |
+| Maintenance scheduler | ✅ `maintenance_cron` (forget + prune) and `check_cron` (`check_read_data`) per repository, in its `timezone`; no duplicates across restarts; coalescing | `repository_schedules_queue_maintenance_and_checks_once` |
+| Conservative admission | ✅ forget/prune exclusive: wait for backups, restores and reads; nothing new admitted while waiting | `maintenance_waits_for_running_work_…`, `destructive_operations_never_overlap` |
+| Crash recovery | ✅ unfinished prune (crash, shutdown, cancel, storage error) blocks forget/prune until a check succeeds; that check is queued automatically; failed integrity check blocks too | `interrupted_prune_blocks_…`, `failed_check_refuses_queued_maintenance` |
+| External repository boundary | ✅ `shared = true` refuses prune and `maintenance_cron`; foreign snapshots reported, preserved and restorable | `tests/maintenance.rs`, `domain::tests` |
+| Health and metrics | ✅ maintenance outcome, next due times, `maintenance_blocked`; `last_repository_maintenance_success_timestamp_seconds`, `repository_maintenance_blocked`; alert examples | `health::tests`, `tests/maintenance.rs`, `examples/alerts.yml` |
+
+### Carried forward / open
+
+- **Not yet done:** associating/retagging external snapshots, read-data subset checks, the
+  prune estimate does not include data the preceding forget frees.
+- **Not measured:** prune duration and memory on large repositories (open since M0).
+- Backups of a repository wait while its maintenance runs (by design, ADR 0002).
+
+## M5–M6
 
 Not started.
