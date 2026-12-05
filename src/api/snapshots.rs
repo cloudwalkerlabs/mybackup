@@ -513,7 +513,7 @@ pub struct TreeEntry {
     pub size: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mtime: Option<String>,
-    /// Unix permission bits.
+    /// Unix permission bits including setuid/setgid/sticky (`0o7777`), as a number.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<u32>,
     /// A directory with a listable subtree.

@@ -436,6 +436,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn go_modes_map_to_unix_permissions() {
+        use super::super::unix_permissions;
+        assert_eq!(unix_permissions(0o644), 0o644);
+        assert_eq!(unix_permissions(2_147_484_141), 0o755, "directory 0755");
+        assert_eq!(unix_permissions(134_218_239), 0o777, "symlink 0777");
+        assert_eq!(
+            unix_permissions((1 << 31) | (1 << 20) | 0o777),
+            0o1777,
+            "/tmp"
+        );
+        assert_eq!(unix_permissions((1 << 23) | 0o755), 0o4755, "setuid");
+    }
+
+    #[test]
     fn names_must_be_single_components() {
         for bad in ["", ".", "..", "a/b", "/", "a\0b"] {
             assert!(check_name(OsStr::new(bad)).is_err(), "{bad:?}");

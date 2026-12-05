@@ -341,6 +341,21 @@ fn sorted_snapshots<S: rustic_core::Open>(
     Ok(snaps.iter().map(snapshot_info).collect())
 }
 
+/// Permission bits (`0o7777`) of a mode as stored in snapshots: Restic and Rustic store Go's
+/// `fs.FileMode`, whose type, setuid, setgid and sticky flags live in the high bits.
+pub fn unix_permissions(go_mode: u32) -> u32 {
+    const SETUID: u32 = 1 << 23;
+    const SETGID: u32 = 1 << 22;
+    const STICKY: u32 = 1 << 20;
+    let mut m = go_mode & 0o777;
+    for (go, unix) in [(SETUID, 0o4000), (SETGID, 0o2000), (STICKY, 0o1000)] {
+        if go_mode & go != 0 {
+            m |= unix;
+        }
+    }
+    m
+}
+
 /// Validate a snapshot-internal path: only normal components, no `..`, no NUL.
 /// A leading `/` is accepted and ignored (snapshot paths are rooted at the snapshot tree).
 pub fn snapshot_path_components(path: &Path) -> EngineResult<Vec<OsString>> {
@@ -717,7 +732,7 @@ impl IndexedRepo {
                 },
                 size: n.meta.size,
                 mtime: n.meta.mtime,
-                mode: n.meta.mode,
+                mode: n.meta.mode.map(unix_permissions),
                 has_children: n.subtree.is_some(),
                 link_target: match &n.node_type {
                     NodeType::Symlink { .. } => Some(n.node_type.to_link().as_os_str().to_owned()),

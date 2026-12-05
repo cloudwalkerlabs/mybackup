@@ -229,7 +229,13 @@ async fn tree_is_lazy_paginated_and_lossless() {
     assert_eq!(e("dir")["has_children"], true);
     assert_eq!(e("hello.txt")["type"], "file");
     assert_eq!(e("hello.txt")["size"], 12);
-    assert_eq!(e("hello.txt")["mode"].as_u64().unwrap() & 0o777, 0o640);
+    assert_eq!(e("hello.txt")["mode"], 0o640);
+    let dir_mode = std::fs::metadata(t.data.join("dir")).unwrap();
+    assert_eq!(
+        e("dir")["mode"],
+        std::os::unix::fs::PermissionsExt::mode(&dir_mode.permissions()) & 0o7777,
+        "permission bits only, not Go's type flags"
+    );
     assert_eq!(e("link-to-hello")["type"], "symlink");
     assert_eq!(e("link-to-hello")["link_target"], "hello.txt");
     let odd = e("non-utf8-\u{fffd}\u{fffd}.txt");

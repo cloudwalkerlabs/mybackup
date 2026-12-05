@@ -3234,7 +3234,7 @@ components:
             - integer
             - 'null'
             format: int32
-            description: Unix permission bits.
+            description: Unix permission bits including setuid/setgid/sticky (`0o7777`), as a number.
             minimum: 0
           mtime:
             type:
