@@ -1,5 +1,4 @@
 <script lang="ts">
-  import Badge from '../components/Badge.svelte';
   import ErrorBox from '../components/ErrorBox.svelte';
   import Loading from '../components/Loading.svelte';
   import SourceCard from '../components/SourceCard.svelte';
@@ -7,7 +6,6 @@
   import { app } from '../lib/app.svelte';
   import { live } from '../lib/events.svelte';
   import { Loader } from '../lib/load.svelte';
-  import { STATUS } from '../lib/status';
 
   const sources = new Loader(() => get<{ items: Source[] }>('/sources').then((r) => r.items));
   const active = new Loader(() =>
@@ -25,11 +23,6 @@
   });
 
   const health = $derived(app.health.data);
-  const counts = $derived.by(() => {
-    const c: Record<string, number> = {};
-    for (const s of health?.sources ?? []) c[s.status] = (c[s.status] ?? 0) + 1;
-    return c;
-  });
 </script>
 
 <svelte:head><title>Sources · Backups</title></svelte:head>
@@ -41,16 +34,6 @@
   {/if}
 </div>
 
-{#if health && health.sources.length}
-  <p class="row summary" aria-label="Summary">
-    {#each Object.entries(counts) as [status, n] (status)}
-      <Badge
-        tone={STATUS[status as keyof typeof STATUS].tone}
-        label="{n} {STATUS[status as keyof typeof STATUS].label.toLowerCase()}"
-      />
-    {/each}
-  </p>
-{/if}
 {#if health && health.reasons.length && health.status !== 'healthy'}
   {#each health.reasons.filter((r) => r.code === 'scheduler_stalled') as r (r.code)}
     <div class="notice bad" role="alert">{r.message}</div>
@@ -81,9 +64,3 @@
     {/each}
   </div>
 {/if}
-
-<style>
-  .summary {
-    margin-bottom: 1rem;
-  }
-</style>

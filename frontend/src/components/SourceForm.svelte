@@ -3,7 +3,6 @@
   import { app } from '../lib/app.svelte';
   import { toApiError } from '../lib/load.svelte';
   import ErrorBox from './ErrorBox.svelte';
-  import ScheduleField from './ScheduleField.svelte';
 
   let {
     source,
@@ -18,8 +17,6 @@
   let paths = $state(source.paths.join('\n'));
   // svelte-ignore state_referenced_locally
   let exclude = $state((source.exclude ?? []).join('\n'));
-  // svelte-ignore state_referenced_locally
-  let cron = $state<string | null>(source.cron ?? null);
   // svelte-ignore state_referenced_locally
   let timezone = $state(source.timezone ?? 'UTC');
   // svelte-ignore state_referenced_locally
@@ -50,7 +47,6 @@
           name: name.trim(),
           paths: lines(paths),
           exclude: lines(exclude),
-          cron,
           timezone: timezone.trim(),
           max_backup_age: maxAge.trim() || null,
           enabled,
@@ -90,23 +86,20 @@
       ></textarea>
       {#if err('exclude')}<span class="error">{err('exclude')}</span>{/if}
     </div>
-    <ScheduleField id="sf-sched" bind:cron error={err('cron')} />
     <div class="field">
       <label for="sf-tz">Time zone</label>
       <input id="sf-tz" bind:value={timezone} aria-invalid={!!err('timezone')} />
       {#if err('timezone')}<span class="error">{err('timezone')}</span>{/if}
     </div>
     <div class="field">
-      <label for="sf-age">Expected backup interval</label>
+      <label for="sf-age">Mark backups overdue after <span class="hint">(optional)</span></label>
       <input
         id="sf-age"
         bind:value={maxAge}
         placeholder="e.g. 30h"
         aria-invalid={!!err('max_backup_age')}
       />
-      <span class="hint"
-        >A copy older than this is reported stale. Leave empty for no limit (not recommended).</span
-      >
+      <span class="hint">A backup older than this is reported as overdue.</span>
       {#if err('max_backup_age')}<span class="error">{err('max_backup_age')}</span>{/if}
     </div>
     <label class="check"><input type="checkbox" bind:checked={enabled} /> Backups enabled</label>

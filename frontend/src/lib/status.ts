@@ -1,5 +1,5 @@
 // Status vocabulary and human-language explanations. Pure, unit tested.
-import type { Operation, Schemas, Status } from './api';
+import type { DestinationHealth, Operation, Schemas, Status } from './api';
 
 export type Tone = 'ok' | 'warn' | 'bad' | 'muted' | 'info';
 
@@ -8,16 +8,6 @@ export const BACKEND_LABEL: Record<Schemas['BackendKind'], { short: string; long
   local: { short: 'Local', long: 'Local directory' },
   s3: { short: 'S3', long: 'S3-compatible' },
   rest: { short: 'REST', long: 'Restic REST server' },
-};
-
-/** Never green for anything short of fully healthy (PLAN.md §10). */
-export const STATUS: Record<Status, { label: string; tone: Tone }> = {
-  healthy: { label: 'Protected', tone: 'ok' },
-  degraded: { label: 'Partially protected', tone: 'warn' },
-  unprotected: { label: 'Unprotected', tone: 'bad' },
-  unavailable: { label: 'Unavailable', tone: 'bad' },
-  unknown: { label: 'No data yet', tone: 'muted' },
-  disabled: { label: 'Disabled', tone: 'muted' },
 };
 
 /** Repository health uses the same states, worded for storage. */
@@ -43,6 +33,18 @@ export const OP_STATE: Record<OpState, { label: string; tone: Tone }> = {
   cancelled: { label: 'Cancelled', tone: 'muted' },
   interrupted: { label: 'Interrupted', tone: 'bad' },
 };
+
+export function backupStatus(d: DestinationHealth): { label: string; tone: Tone } {
+  if (d.status === 'disabled') return { label: 'Disabled', tone: 'muted' };
+  if (d.active) return OP_STATE[d.active];
+  if (d.last_attempt_state && d.last_attempt_state !== 'succeeded')
+    return OP_STATE[d.last_attempt_state];
+  if (d.reasons.some((r) => r.code === 'incomplete_snapshot'))
+    return { label: 'Files skipped', tone: 'warn' };
+  if (d.reasons.some((r) => r.code === 'stale')) return { label: 'Overdue', tone: 'warn' };
+  if (d.last_success_at) return OP_STATE.succeeded;
+  return { label: 'No backups yet', tone: 'muted' };
+}
 
 export const RUN_STATE: Record<RunState, { label: string; tone: Tone }> = {
   queued: { label: 'Waiting', tone: 'info' },

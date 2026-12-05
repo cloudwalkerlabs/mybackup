@@ -1,10 +1,8 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import Badge from './components/Badge.svelte';
   import { app } from './lib/app.svelte';
   import { live } from './lib/events.svelte';
   import { router } from './lib/router.svelte';
-  import { STATUS } from './lib/status';
   import Activity from './pages/Activity.svelte';
   import Browse from './pages/Browse.svelte';
   import NewSource from './pages/NewSource.svelte';
@@ -56,8 +54,6 @@
     }
     void tick().then(() => main?.focus());
   });
-
-  const health = $derived(app.health.data);
 </script>
 
 <a class="skip-link" href="#main">Skip to content</a>
@@ -88,11 +84,6 @@
         {/each}
       </ul>
     </nav>
-    {#if health}
-      <a href="/" class="overall" aria-label="Overall: {STATUS[health.status].label}">
-        <Badge tone={STATUS[health.status].tone} label={STATUS[health.status].label} />
-      </a>
-    {/if}
   </div>
 </header>
 
@@ -176,10 +167,6 @@
     font-weight: 600;
   }
 
-  .overall {
-    text-decoration: none;
-  }
-
   main:focus {
     outline: none;
   }
@@ -194,10 +181,6 @@
     nav {
       order: 3;
       flex-basis: 100%;
-    }
-
-    .overall {
-      margin-left: auto;
     }
   }
 </style>

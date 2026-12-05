@@ -172,13 +172,13 @@ fn source(name: &str, repos: &[&Repository]) -> Source {
         enabled: true,
         paths: vec![format!("/data/{name}").into()],
         exclude: vec![],
-        cron: None,
         timezone: "UTC".into(),
         max_backup_age: None,
         destinations: repos
             .iter()
             .map(|r| Destination {
                 repository_id: r.id,
+                cron: None,
                 enabled: true,
                 retention: Retention {
                     last: Some(1),
@@ -759,7 +759,7 @@ impl Executor for FakeReconcile {
 async fn scheduled_ticks_are_not_duplicated_across_restarts() {
     let a = repo("a");
     let mut s = source("s", &[&a]);
-    s.cron = Some("*/10 * * * *".into());
+    s.destinations[0].cron = Some("*/10 * * * *".into());
     let file = ConfigFile {
         scheduler: limits(4, 2, 2),
         repositories: vec![a.clone()],
@@ -812,8 +812,6 @@ async fn scheduled_ticks_are_not_duplicated_across_restarts() {
         .await
         .unwrap();
     assert_eq!(runs().await.len(), 1);
-    let (_, _, last) = t.store.schedule_state(s.id).await.unwrap().unwrap();
-    assert_eq!(last, "2026-03-01T00:40:00.000000Z");
 
     // Once the queued run is done, the next tick creates exactly one new run. (Admission
     // is driven by hand: the loop would evaluate schedules at the real current time.)
@@ -830,6 +828,94 @@ async fn scheduled_ticks_are_not_duplicated_across_restarts() {
         Some("2026-03-01T01:30:00.000000Z")
     );
     assert_eq!(r[0].trigger, crate::ops::Trigger::Scheduled);
+}
+
+#[tokio::test]
+async fn destination_schedules_only_queue_due_repositories() {
+    let local = repo("local");
+    let offsite = repo("offsite");
+    let manual = repo("manual");
+    let mut source = source("documents", &[&local, &offsite, &manual]);
+    source.destinations[0].cron = Some("*/10 * * * *".into());
+    source.destinations[1].cron = Some("15,30 * * * *".into());
+    let mut file = ConfigFile {
+        repositories: vec![local.clone(), offsite.clone(), manual],
+        sources: vec![source.clone()],
+        ..Default::default()
+    };
+    let t = setup(file.clone()).await;
+    let id = source.id;
+    let at = |time: &str| time.parse::<Timestamp>().unwrap();
+    let store = &t.store;
+    let repos_for = |run| async move {
+        let mut ids: Vec<_> = store
+            .operations(&store::OpFilter {
+                source_id: Some(id),
+                limit: 100,
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|op| op.run_id == Some(run))
+            .map(|op| op.repository_id)
+            .collect();
+        ids.sort_unstable();
+        ids
+    };
+
+    // Record the new schedules, then catch up only the local repository.
+    t.sched
+        .schedule_due(at("2026-03-01T00:05:00Z"))
+        .await
+        .unwrap();
+    assert!(t.store.runs(id, None, 10).await.unwrap().is_empty());
+    t.sched
+        .schedule_due(at("2026-03-01T00:10:01Z"))
+        .await
+        .unwrap();
+    let first = t.store.runs(id, None, 10).await.unwrap()[0].id;
+    assert_eq!(repos_for(first).await, vec![local.id]);
+
+    // The offsite tick arrives while the first run is still queued. It must be added
+    // to that run exactly once, including if the scheduler restarts.
+    t.sched
+        .schedule_due(at("2026-03-01T00:15:01Z"))
+        .await
+        .unwrap();
+    let restarted = scheduler_on(&t.store, file.clone(), t._dir.path(), t.fake.clone());
+    restarted
+        .schedule_due(at("2026-03-01T00:15:02Z"))
+        .await
+        .unwrap();
+    assert_eq!(t.store.runs(id, None, 10).await.unwrap().len(), 1);
+    let mut both = vec![local.id, offsite.id];
+    both.sort_unstable();
+    assert_eq!(repos_for(first).await, both);
+    restarted.admit().await.unwrap();
+    wait_run(&t.store, first).await;
+
+    // At an aligned tick, one run contains both destinations.
+    restarted
+        .schedule_due(at("2026-03-01T00:30:01Z"))
+        .await
+        .unwrap();
+    let runs = t.store.runs(id, None, 10).await.unwrap();
+    assert_eq!(runs.len(), 2);
+    assert_eq!(repos_for(runs[0].id).await, both);
+    restarted.admit().await.unwrap();
+    wait_run(&t.store, runs[0].id).await;
+
+    // Switching the local repository to manual leaves the offsite schedule running.
+    file.sources[0].destinations[0].cron = None;
+    let updated = scheduler_on(&t.store, file, t._dir.path(), t.fake.clone());
+    updated
+        .schedule_due(at("2026-03-01T01:15:01Z"))
+        .await
+        .unwrap();
+    let runs = t.store.runs(id, None, 10).await.unwrap();
+    assert_eq!(runs.len(), 3);
+    assert_eq!(repos_for(runs[0].id).await, vec![offsite.id]);
 }
 
 #[tokio::test]

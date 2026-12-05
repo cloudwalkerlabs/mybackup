@@ -19,10 +19,10 @@
   import { backUpNow } from '../lib/actions';
   import { app } from '../lib/app.svelte';
   import { live } from '../lib/events.svelte';
-  import { describeRetention, duration } from '../lib/format';
+  import { describeCron, describeRetention, duration } from '../lib/format';
   import { Loader, toApiError } from '../lib/load.svelte';
   import { navigate } from '../lib/router.svelte';
-  import { OP_STATE, STATUS, explainCategory } from '../lib/status';
+  import { OP_STATE, backupStatus, explainCategory } from '../lib/status';
 
   let { id }: { id: string } = $props();
 
@@ -51,7 +51,6 @@
   const src = $derived(source.data?.data);
   const etag = $derived(source.data?.etag ?? null);
   const h = $derived(health.data);
-  const status = $derived(h?.status ?? 'unknown');
   const unusedRepos = $derived(
     (app.repositories.data ?? []).filter(
       (r) => !src?.destinations?.some((d) => d.repository_id === r.id),
@@ -107,10 +106,9 @@
       <h1>{src.name}</h1>
     </div>
     <div class="row">
-      <Badge tone={STATUS[status].tone} label={STATUS[status].label} />
       <button
         class="primary"
-        disabled={src.enabled === false || !src.destinations?.length}
+        disabled={src.enabled === false || !src.destinations?.some((d) => d.enabled !== false)}
         onclick={() => act(() => backUpNow(id))}>Back up now</button
       >
       <a class="button" href="/browse?source={id}">Browse backups</a>
@@ -120,20 +118,11 @@
   {#if message}<div class="notice info" role="status">{message}</div>{/if}
   <ErrorBox error={actionError} />
 
-  {#if h && h.reasons.length && status !== 'healthy'}
-    <div
-      class="notice {status === 'degraded' ? 'warn' : status === 'unprotected' ? 'bad' : 'info'}"
-    >
-      <strong>{STATUS[status].label}:</strong>
-      {h.reasons.map((r) => r.message).join('; ')}.
-    </div>
-  {/if}
-
   <p class="mono small muted">{src.paths.join(', ')}</p>
 
-  <section aria-labelledby="copies">
+  <section aria-labelledby="source-repositories">
     <div class="row spread">
-      <h2 id="copies">Copies</h2>
+      <h2 id="source-repositories">Repositories</h2>
       {#if !app.readOnly && unusedRepos.length}
         <button onclick={() => (editing = 'new')}>Add destination</button>
       {:else if !app.readOnly}
@@ -150,6 +139,7 @@
           <thead>
             <tr>
               <th>Repository</th>
+              <th>Schedule</th>
               <th>Status</th>
               <th>Last copy</th>
               <th>Last attempt</th>
@@ -164,13 +154,13 @@
                 <td data-label="Repository">
                   <a href="/repositories/{d.repository_id}">{app.repoName(d.repository_id)}</a>
                 </td>
+                <td data-label="Schedule" class="small">
+                  {describeCron(d.cron)}
+                </td>
                 <td data-label="Status">
                   {#if dh}
-                    {#if dh.active}
-                      <Badge tone={OP_STATE[dh.active].tone} label={OP_STATE[dh.active].label} />
-                    {:else}
-                      <Badge tone={STATUS[dh.status].tone} label={STATUS[dh.status].label} />
-                    {/if}
+                    {@const badge = backupStatus(dh)}
+                    <Badge tone={badge.tone} label={badge.label} />
                   {/if}
                 </td>
                 <td data-label="Last copy">
@@ -196,8 +186,7 @@
                   {/if}
                 </td>
                 <td data-label="Keeps" class="small">
-                  {describeRetention(d.retention)}{#if d.enabled === false}
-                    <div><Badge tone="muted" label="Disabled" /></div>{/if}
+                  {describeRetention(d.retention)}
                 </td>
                 <td data-label="">
                   <div class="row">

@@ -539,7 +539,7 @@ export interface paths {
         delete: operations["remove_destination"];
         options?: never;
         head?: never;
-        /** Update a destination's retention, freshness or enabled flag. */
+        /** Update a destination's backup schedule, retention, freshness or enabled flag. */
         patch: operations["update_destination"];
         trace?: never;
     };
@@ -654,6 +654,8 @@ export interface components {
         };
         /** @description A source → repository mapping. */
         Destination: {
+            /** @description Five-field backup cron in the source's time zone. Omit for manual-only backups. */
+            cron?: string | null;
             enabled?: boolean;
             /** @description Overrides the source's `max_backup_age` for this destination. */
             max_backup_age?: string | null;
@@ -675,9 +677,16 @@ export interface components {
             last_success_at?: string | null;
             /**
              * Format: int64
+             * @description Logical size processed by the last successful backup, in bytes.
+             */
+            last_success_bytes_processed?: number | null;
+            /**
+             * Format: int64
              * @description Freshness objective (`max_backup_age`), if configured.
              */
             max_backup_age_seconds?: number | null;
+            /** @description Next scheduled backup for this destination (UTC). */
+            next_due_at?: string | null;
             reasons: components["schemas"]["Reason"][];
             /** Format: uuid */
             repository_id: string;
@@ -687,6 +696,8 @@ export interface components {
             status: components["schemas"]["Status"];
         };
         DestinationPatch: {
+            /** @description Send null to switch to manual-only backups. */
+            cron?: string | null;
             enabled?: boolean | null;
             max_backup_age?: string | null;
             retention?: components["schemas"]["Retention"] | null;
@@ -778,6 +789,8 @@ export interface components {
         /** @description A list response envelope (room for pagination cursors later). */
         ItemList_Destination: {
             items: {
+                /** @description Five-field backup cron in the source's time zone. Omit for manual-only backups. */
+                cron?: string | null;
                 enabled?: boolean;
                 /** @description Overrides the source's `max_backup_age` for this destination. */
                 max_backup_age?: string | null;
@@ -798,8 +811,6 @@ export interface components {
         /** @description A list response envelope (room for pagination cursors later). */
         ItemList_Source: {
             items: {
-                /** @description Five-field cron expression; no schedule means manual runs only. */
-                cron?: string | null;
                 destinations?: components["schemas"]["Destination"][];
                 enabled?: boolean;
                 /** @description Gitignore-style exclude globs. */
@@ -811,7 +822,7 @@ export interface components {
                 name: string;
                 /** @description Absolute local paths to protect. */
                 paths: string[];
-                /** @description IANA time zone for `cron`. */
+                /** @description IANA time zone for this source's backup schedules. */
                 timezone?: string;
             }[];
         };
@@ -890,7 +901,6 @@ export interface components {
         };
         /** @description New source. `id` is generated when omitted. */
         NewSource: {
-            cron?: string | null;
             destinations?: components["schemas"]["Destination"][];
             enabled?: boolean;
             exclude?: string[];
@@ -899,7 +909,7 @@ export interface components {
             max_backup_age?: string | null;
             name: string;
             paths: string[];
-            /** @description IANA time zone; defaults to `UTC`. */
+            /** @description IANA time zone for backup schedules; defaults to `UTC`. */
             timezone?: string | null;
         };
         /** @description A condition worth reading before approving. `code` is stable. */
@@ -1555,8 +1565,6 @@ export interface components {
             time: string;
         };
         Source: {
-            /** @description Five-field cron expression; no schedule means manual runs only. */
-            cron?: string | null;
             destinations?: components["schemas"]["Destination"][];
             enabled?: boolean;
             /** @description Gitignore-style exclude globs. */
@@ -1568,14 +1576,14 @@ export interface components {
             name: string;
             /** @description Absolute local paths to protect. */
             paths: string[];
-            /** @description IANA time zone for `cron`. */
+            /** @description IANA time zone for this source's backup schedules. */
             timezone?: string;
         };
         SourceHealth: {
             destinations: components["schemas"]["DestinationHealth"][];
             last_success_at?: string | null;
             name: string;
-            /** @description Next scheduled run (UTC), if the source has a schedule. */
+            /** @description Earliest next scheduled backup among the enabled destinations (UTC). */
             next_due_at?: string | null;
             reasons: components["schemas"]["Reason"][];
             /** Format: uuid */
@@ -1584,7 +1592,6 @@ export interface components {
         };
         /** @description Partial update. Absent fields are kept; `null` clears optional fields. */
         SourcePatch: {
-            cron?: string | null;
             enabled?: boolean | null;
             exclude?: string[] | null;
             max_backup_age?: string | null;

@@ -74,6 +74,7 @@ does not duplicate scheduled ticks ✅ or report false success ✅. Decisions:
 | Fan-out, partial runs, retry only failed targets | ✅ automatic (retryable errors, backoff + jitter, bounded) and manual (`destinations`) | `one_destination_fails_…` (unit + `tests/runs.rs`), `retryable_failures_…`, `retries_are_bounded` |
 | Concurrency limits | ✅ global / per source / per repository; one run per source; exclusive init/check reserve their repository (no starvation) | `concurrent_backups_…`, `per_source_and_global_limits`, `a_waiting_check_is_not_starved_…`, `independent_repositories_progress_during_a_check` |
 | Manual and scheduled runs | ✅ cron in IANA time zone (DST tested), missed ticks coalesce, manual runs coalesce, `Idempotency-Key` | `scheduler::cron::tests`, `scheduled_ticks_are_not_duplicated_across_restarts`, `run_requests_are_validated` |
+| Independent backup schedules | ✅ per-destination cron or manual-only backups, persisted catch-up and queued-run merging | `destination_schedules_only_queue_due_repositories`, ADR 0013 |
 | Cancellation | ✅ waiting: immediate; running: cooperative, actual outcome reported | `cancellation_reports_the_actual_outcome` |
 | Restart recovery, graceful shutdown | ✅ running → interrupted, reconciled by run tag; SIGTERM cancels and requeues | `restart_marks_running_…`, `shutdown_cancels_running_work_and_requeues_it`, `restart_during_a_run_…` |
 | Repository init endpoint, identity conflicts refused | ✅ `POST /repositories/{id}/init`; `identity_changed` / `identity_conflict` | `aliased_repository_is_refused` |
@@ -152,16 +153,16 @@ maintenance cannot starve ✅. Optional overlap stays out of v1 (ADR 0002). Deci
 ## M5 — frontend: complete (2026-12-05)
 
 Gate (PLAN.md §14): all user requirements achievable without CLI ✅ · UI uses the public API
-only ✅ · partial protection understandable ✅ · keyboard/mobile usability and browser E2E
-tested ✅. Decisions: [ADR 0009](adr/0009-web-frontend.md).
+only ✅ · per-repository backup outcomes and schedules ✅ · keyboard/mobile usability and browser E2E
+tested ✅. Decisions: [ADR 0009](adr/0009-web-frontend.md), [ADR 0013](adr/0013-destination-backup-schedules.md).
 
 | Item | Result | Evidence |
 |---|---|---|
 | Embedded single binary | ✅ `build.rs` embeds `frontend/dist`; placeholder without a built UI; `BACKUP_MANAGER_REQUIRE_UI=1` in CI | `tests/web.rs`, CI musl smoke |
 | Served securely | ✅ same auth as the API (browser Basic prompt), strict CSP without inline code, JSON 404s kept for API paths | `ui_is_served_behind_auth_with_a_strict_csp`, e2e CSP check |
-| Sources (default page) | ✅ cards with paths, per-copy freshness, last success, next schedule, explicit "1 of 2 copies is current"; Back up now / Browse / Settings | `partial protection is explicit…` |
-| Source detail | ✅ copies table, back up one copy, recent runs, cancel, retry only failed copies, settings, add/edit/remove destinations, remove source (data kept) | same |
-| New source wizard | ✅ folders → repositories (create inline, incl. password entry) → schedule and retention → review → save and first backup | `wizard: protect a folder…` |
+| Sources (default page) | ✅ compact repository rows with latest outcome, last success, scanned size, next backup and active progress | `repositories show independent schedules and outcomes…` |
+| Source detail | ✅ copies table, back up one copy, recent runs, cancel, retry only failed copies, repository schedule overrides, settings, add/edit/remove destinations, remove source (data kept) | same |
+| New source wizard | ✅ folders → repositories (create inline, incl. password entry) → a schedule and retention policy for each repository → review → save and first backup | `wizard: protect a folder…` |
 | Secrets without a shell | ✅ `{"value": …}` stored 0600 under `<state>/secrets/`, never returned | `repository_secrets_given_as_values_are_stored_privately` |
 | Activity | ✅ human-language titles and failures, wait reasons, live progress (SSE), cancel, retry, raw details on demand, filters | `activity lists operations…` |
 | Repositories | ✅ status, credentials status (no values), identity, used by, test, set up (init), check, cleanup preview and approval, history, settings | `repository cleanup preview…` |

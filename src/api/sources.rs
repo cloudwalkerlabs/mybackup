@@ -29,8 +29,7 @@ pub struct NewSource {
     pub paths: Vec<PathBuf>,
     #[serde(default)]
     pub exclude: Vec<String>,
-    pub cron: Option<String>,
-    /// IANA time zone; defaults to `UTC`.
+    /// IANA time zone for backup schedules; defaults to `UTC`.
     pub timezone: Option<String>,
     pub max_backup_age: Option<String>,
     #[serde(default)]
@@ -50,9 +49,6 @@ pub struct SourcePatch {
     #[schema(value_type = Option<Vec<String>>)]
     pub paths: Option<Vec<PathBuf>>,
     pub exclude: Option<Vec<String>>,
-    #[serde(default, deserialize_with = "double_option")]
-    #[schema(value_type = Option<String>, nullable)]
-    pub cron: Option<Option<String>>,
     pub timezone: Option<String>,
     #[serde(default, deserialize_with = "double_option")]
     #[schema(value_type = Option<String>, nullable)]
@@ -64,6 +60,10 @@ pub struct SourcePatch {
 pub struct DestinationPatch {
     pub enabled: Option<bool>,
     pub retention: Option<Retention>,
+    /// Send null to switch to manual-only backups.
+    #[serde(default, deserialize_with = "double_option")]
+    #[schema(value_type = Option<String>, nullable)]
+    pub cron: Option<Option<String>>,
     #[serde(default, deserialize_with = "double_option")]
     #[schema(value_type = Option<String>, nullable)]
     pub max_backup_age: Option<Option<String>>,
@@ -107,7 +107,6 @@ pub async fn create(
         enabled: body.enabled,
         paths: body.paths,
         exclude: body.exclude,
-        cron: body.cron,
         timezone: body.timezone.unwrap_or_else(|| "UTC".into()),
         max_backup_age: body.max_backup_age,
         destinations: body.destinations,
@@ -187,9 +186,6 @@ pub async fn update(
             }
             if let Some(v) = p.exclude {
                 s.exclude = v;
-            }
-            if let Some(v) = p.cron {
-                s.cron = v;
             }
             if let Some(v) = p.timezone {
                 s.timezone = v;
@@ -340,7 +336,7 @@ pub async fn get_destination(
     ))
 }
 
-/// Update a destination's retention, freshness or enabled flag.
+/// Update a destination's backup schedule, retention, freshness or enabled flag.
 #[utoipa::path(patch, path = "/sources/{id}/destinations/{repository_id}", tag = "sources",
     request_body = DestinationPatch,
     params(("id" = Uuid, Path), ("repository_id" = Uuid, Path)),
@@ -363,6 +359,9 @@ pub async fn update_destination(
             }
             if let Some(v) = p.retention {
                 d.retention = v;
+            }
+            if let Some(v) = p.cron {
+                d.cron = v;
             }
             if let Some(v) = p.max_backup_age {
                 d.max_backup_age = v;
