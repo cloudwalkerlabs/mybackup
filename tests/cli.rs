@@ -34,7 +34,7 @@ fn config_validate_reports_problems() {
     );
     assert!(o.status.success(), "{}", text(&o));
     assert!(
-        text(&o).contains("ok (1 source(s), 2 repositories"),
+        text(&o).contains("ok (1 source(s), 3 repositories"),
         "{}",
         text(&o)
     );

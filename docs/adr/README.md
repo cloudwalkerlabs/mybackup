@@ -20,3 +20,4 @@ Each ADR records one substantive decision or deviation from `PLAN.md`.
 | [0009](0009-web-frontend.md) | Web frontend | Accepted |
 | [0010](0010-release-and-upgrades.md) | Release pipeline, image and upgrades | Accepted |
 | [0011](0011-ui-wording-and-source-page.md) | Plain backup wording, quiet insecure mode, simpler source pages | Accepted |
+| [0012](0012-rest-backend.md) | Restic REST server backend | Accepted |

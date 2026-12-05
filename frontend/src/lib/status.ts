@@ -3,6 +3,13 @@ import type { Operation, Schemas, Status } from './api';
 
 export type Tone = 'ok' | 'warn' | 'bad' | 'muted' | 'info';
 
+/** Storage type names: `short` for tables, `long` for detail pages. */
+export const BACKEND_LABEL: Record<Schemas['BackendKind'], { short: string; long: string }> = {
+  local: { short: 'Local', long: 'Local directory' },
+  s3: { short: 'S3', long: 'S3-compatible' },
+  rest: { short: 'REST', long: 'Restic REST server' },
+};
+
 /** Never green for anything short of fully healthy (PLAN.md §10). */
 export const STATUS: Record<Status, { label: string; tone: Tone }> = {
   healthy: { label: 'Backed up', tone: 'ok' },
@@ -72,7 +79,7 @@ export const KIND_LABEL: Record<Schemas['OpKind'], string> = {
 /** What went wrong and what to do about it, by stable error category. */
 const CATEGORY: Record<string, string> = {
   secret_unavailable:
-    'The repository password (or S3 key) could not be read. Check the credentials on the repository page.',
+    'The repository password (or storage credentials) could not be read. Check the credentials on the repository page.',
   credentials: 'The repository rejected the password or access key.',
   not_initialized:
     'The repository has not been set up yet. Open the repository and choose "Set up repository".',

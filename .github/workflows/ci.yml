@@ -99,9 +99,15 @@ jobs:
           scripts/s3-test.sh start
           eval "$(scripts/s3-test.sh env)"
           cargo test --locked -- --ignored s3
-      - name: Restic cross-compatibility
+      - name: REST server integration tests
+        run: |
+          scripts/rest-test.sh start
+          eval "$(scripts/rest-test.sh env)"
+          cargo test --locked -- --ignored rest_
+      - name: Restic cross-compatibility (local and REST)
         run: |
           cargo build --release --locked
+          eval "$(scripts/rest-test.sh env)"
           scripts/restic-compat.sh target/release/backup-manager
 
   musl:

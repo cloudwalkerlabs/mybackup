@@ -23,7 +23,7 @@
   import { describeCron } from '../lib/format';
   import { Loader, toApiError } from '../lib/load.svelte';
   import { navigate } from '../lib/router.svelte';
-  import { KIND_LABEL, OP_STATE, REPO_STATUS, explainCategory } from '../lib/status';
+  import { BACKEND_LABEL, KIND_LABEL, OP_STATE, REPO_STATUS, explainCategory } from '../lib/status';
 
   let { id }: { id: string } = $props();
 
@@ -178,7 +178,7 @@
       <h2 id="storage">Storage</h2>
       <dl class="facts">
         <dt>Type</dt>
-        <dd>{r.backend === 's3' ? 'S3-compatible' : 'Local directory'}</dd>
+        <dd>{BACKEND_LABEL[r.backend].long}</dd>
         <dt>Location</dt>
         <dd class="mono">{r.location}</dd>
         {#if r.s3}
@@ -193,6 +193,26 @@
             {describeSecret(r.s3.secret_access_key)}
             {#if r.credentials.s3_secret_access_key && r.credentials.s3_secret_access_key !== 'ok'}
               <Badge tone="bad" label={r.credentials.s3_secret_access_key} />
+            {/if}
+          </dd>
+        {/if}
+        {#if r.backend === 'rest'}
+          <dt>Server sign-in</dt>
+          <dd>
+            {#if r.rest}
+              <span class="mono">{r.rest.username}</span>, password {describeSecret(
+                r.rest.password,
+              )}
+              {#if r.credentials.rest_password}
+                <Badge
+                  tone={r.credentials.rest_password === 'ok' ? 'ok' : 'bad'}
+                  label={r.credentials.rest_password === 'ok'
+                    ? 'available'
+                    : r.credentials.rest_password}
+                />
+              {/if}
+            {:else}
+              None
             {/if}
           </dd>
         {/if}

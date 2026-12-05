@@ -16,7 +16,7 @@ use super::{
     ApiJson, ApiPath, IfMatch, ItemList, config_headers, double_option, list, relative_to,
 };
 use crate::config::{ConfigError, ConfigFile};
-use crate::domain::{self, BackendKind, Repository, S3Options, SecretRef};
+use crate::domain::{self, BackendKind, Repository, RestOptions, S3Options, SecretRef};
 use crate::engine::{self, ErrorCategory, OpContext};
 use crate::secret::{self, SecretStatus};
 use crate::server::AppState;
@@ -34,6 +34,8 @@ pub struct NewRepository {
     pub backend: BackendKind,
     pub location: String,
     pub s3: Option<NewS3Options>,
+    /// HTTP basic authentication for backend `rest`; omit for a server without it.
+    pub rest: Option<NewRestOptions>,
     pub password: SecretInput,
     pub maintenance_cron: Option<String>,
     pub check_cron: Option<String>,
@@ -59,6 +61,15 @@ pub struct NewS3Options {
     pub region: Option<String>,
     pub access_key_id: String,
     pub secret_access_key: SecretInput,
+}
+
+/// REST server authentication of a new repository; the password may be given as a value.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NewRestOptions {
+    pub username: String,
+    /// HTTP password (not the repository password).
+    pub password: SecretInput,
 }
 
 /// A secret: a reference (`file` or `env`), or a `value` that the server stores in a
@@ -162,6 +173,13 @@ pub struct RepositoryPatch {
     pub s3_access_key_id: Option<String>,
     pub s3_secret_access_key: Option<SecretInput>,
     pub s3_region: Option<String>,
+    /// REST server user. Adding authentication to a REST repository registered without it
+    /// needs both `rest_username` and `rest_password`.
+    pub rest_username: Option<String>,
+    pub rest_password: Option<SecretInput>,
+    /// Remove REST authentication (for a server running without it).
+    #[serde(default)]
+    pub remove_rest_auth: bool,
     #[serde(default, deserialize_with = "double_option")]
     #[schema(value_type = Option<String>, nullable)]
     pub maintenance_cron: Option<Option<String>>,
@@ -180,6 +198,8 @@ pub struct CredentialStatus {
     pub password: SecretStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub s3_secret_access_key: Option<SecretStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rest_password: Option<SecretStatus>,
 }
 
 /// Identity observed by the last successful connectivity test.
@@ -259,6 +279,7 @@ fn view(file: &ConfigFile, r: &Repository, ids: &[RepositoryIdentity]) -> Reposi
         credentials: CredentialStatus {
             password: secret::status(&r.password),
             s3_secret_access_key: r.s3.as_ref().map(|s| secret::status(&s.secret_access_key)),
+            rest_password: r.rest.as_ref().map(|s| secret::status(&s.password)),
         },
         used_by: file
             .sources
@@ -336,12 +357,24 @@ async fn create_inner(
         }
         None => None,
     };
+    let rest = match b.rest {
+        Some(o) => {
+            let (password, f) = store_secret(st, o.password, id, "rest-password", "rest.password")?;
+            written.extend(f);
+            Some(RestOptions {
+                username: o.username,
+                password,
+            })
+        }
+        None => None,
+    };
     let repo = Repository {
         id,
         name: b.name,
         backend: b.backend,
         location: b.location,
         s3,
+        rest,
         password,
         maintenance_cron: b.maintenance_cron,
         check_cron: b.check_cron,
@@ -430,20 +463,36 @@ pub async fn update(
         }
         None => None,
     };
-    let s3_secret = match p.s3_secret_access_key.take() {
-        Some(v) => match store_secret(&st, v, id, "s3-secret-access-key", "s3_secret_access_key") {
-            Ok((r, f)) => {
-                written.extend(f);
-                Some(r)
-            }
-            Err(e) => {
-                for f in &written {
-                    let _ = std::fs::remove_file(f);
+    let mut more_secrets = || -> Result<_, ApiError> {
+        let mut store = |v: Option<SecretInput>,
+                         name: &str,
+                         field: &str|
+         -> Result<Option<SecretRef>, ApiError> {
+            match v {
+                Some(v) => {
+                    let (r, f) = store_secret(&st, v, id, name, field)?;
+                    written.extend(f);
+                    Ok(Some(r))
                 }
-                return Err(e);
+                None => Ok(None),
             }
-        },
-        None => None,
+        };
+        let s3 = store(
+            p.s3_secret_access_key.take(),
+            "s3-secret-access-key",
+            "s3_secret_access_key",
+        )?;
+        let rest = store(p.rest_password.take(), "rest-password", "rest_password")?;
+        Ok((s3, rest))
+    };
+    let (s3_secret, rest_password) = match more_secrets() {
+        Ok(v) => v,
+        Err(e) => {
+            for f in &written {
+                let _ = std::fs::remove_file(f);
+            }
+            return Err(e);
+        }
     };
     let result = st
         .config()
@@ -473,6 +522,47 @@ pub async fn update(
                 if let Some(v) = p.s3_region {
                     s3.region = v;
                 }
+            }
+            if p.rest_username.is_some() || rest_password.is_some() {
+                if p.remove_rest_auth {
+                    return Err(ConfigError::Invalid(vec![domain::Issue {
+                        field: "remove_rest_auth".into(),
+                        message: "cannot be combined with rest_username or rest_password".into(),
+                    }]));
+                }
+                if r.backend != BackendKind::Rest {
+                    return Err(ConfigError::Conflict {
+                        code: "not_rest",
+                        message: "rest_* fields only apply to REST repositories".into(),
+                    });
+                }
+                match (r.rest.as_mut(), p.rest_username, rest_password) {
+                    (Some(rest), username, password) => {
+                        if let Some(v) = username {
+                            rest.username = v;
+                        }
+                        if let Some(v) = password {
+                            replaced.push(std::mem::replace(&mut rest.password, v));
+                        }
+                    }
+                    // Adding authentication to a repository registered without it.
+                    (None, Some(username), Some(password)) => {
+                        r.rest = Some(RestOptions { username, password });
+                    }
+                    (None, _, _) => {
+                        return Err(ConfigError::Invalid(vec![domain::Issue {
+                            field: "rest".into(),
+                            message: "set both rest_username and rest_password to add \
+                                      authentication"
+                                .into(),
+                        }]));
+                    }
+                }
+            }
+            if p.remove_rest_auth
+                && let Some(rest) = r.rest.take()
+            {
+                replaced.push(rest.password);
             }
             if let Some(v) = p.maintenance_cron {
                 r.maintenance_cron = v;
@@ -554,6 +644,7 @@ pub async fn delete(
         .await?;
     let mut refs = vec![&removed.password];
     refs.extend(removed.s3.as_ref().map(|s| &s.secret_access_key));
+    refs.extend(removed.rest.as_ref().map(|s| &s.password));
     remove_managed(&st, &refs);
     let name = removed.name;
     st.store().delete_identity(&id.to_string()).await?;

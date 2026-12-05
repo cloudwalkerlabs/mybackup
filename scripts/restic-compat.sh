@@ -3,6 +3,8 @@
 # which is used here as a TEST-ONLY tool via a container (never by product code).
 #   1. Restic writes a repository -> we list, browse, stream and restore it.
 #   2. We write a repository     -> Restic checks (--read-data) and restores it.
+#   3. Both directions again over a REST server when BM_TEST_REST_URL is set
+#      (scripts/rest-test.sh).
 # Usage: scripts/restic-compat.sh [path-to-backup-manager-binary]
 set -euo pipefail
 ENGINE=${CONTAINER_ENGINE:-$(command -v podman || command -v docker)}
@@ -56,4 +58,38 @@ restic snapshots --repo /work/bm-repo
 restic restore latest --repo /work/bm-repo --target /work/restored-2 >/dev/null
 diff <(manifest "$WORK/src") <(manifest "$WORK/restored-2$WORK/src")
 echo "ok: backup-manager -> restic"
+
+# 3. Over the REST protocol (optional): needs scripts/rest-test.sh and its env.
+if [ -n "${BM_TEST_REST_URL:-}" ]; then
+  echo "== 3. REST server: Restic <-> backup-manager over the same server"
+  RUN=$RANDOM$RANDOM
+  rest_restic() {
+    # Host network so the container reaches the test server on 127.0.0.1.
+    "$ENGINE" run --rm "${USERNS[@]}" --network host -e RESTIC_PASSWORD=compat-password \
+      -e RESTIC_REST_USERNAME="${BM_TEST_REST_USER:-}" \
+      -e RESTIC_REST_PASSWORD="${BM_TEST_REST_PASSWORD:-}" \
+      -e XDG_CACHE_HOME=/work/.cache -v "$WORK:/work" "$RESTIC_IMAGE" "$@"
+  }
+  if [ -n "${BM_TEST_REST_USER:-}" ]; then
+    export BACKUP_REST_USERNAME="$BM_TEST_REST_USER"
+    printf '%s' "$BM_TEST_REST_PASSWORD" > "$WORK/rest-pw"
+    export BACKUP_REST_PASSWORD_FILE="$WORK/rest-pw"
+  fi
+  export BACKUP_REPOSITORY="rest:$BM_TEST_REST_URL/compat-restic-$RUN"
+  rest_restic init --repo "$BACKUP_REPOSITORY" >/dev/null
+  rest_restic backup --repo "$BACKUP_REPOSITORY" /work/src >/dev/null
+  "$BIN" engine check --read-data
+  SNAP=$("$BIN" engine snapshots | awk '{print $1}')
+  "$BIN" engine restore "$SNAP" /work/src "$WORK/restored-3" >/dev/null
+  diff <(manifest "$WORK/src") <(manifest "$WORK/restored-3")
+  echo "ok: restic -> backup-manager (REST)"
+
+  export BACKUP_REPOSITORY="rest:$BM_TEST_REST_URL/compat-bm-$RUN"
+  "$BIN" engine init >/dev/null
+  "$BIN" engine backup --source-id compat "$WORK/src" >/dev/null
+  rest_restic check --read-data --repo "$BACKUP_REPOSITORY"
+  rest_restic restore latest --repo "$BACKUP_REPOSITORY" --target /work/restored-4 >/dev/null
+  diff <(manifest "$WORK/src") <(manifest "$WORK/restored-4$WORK/src")
+  echo "ok: backup-manager -> restic (REST)"
+fi
 echo "restic compatibility: PASS"

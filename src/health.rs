@@ -638,6 +638,7 @@ mod tests {
             backend: BackendKind::Local,
             location: format!("/r/{name}"),
             s3: None,
+            rest: None,
             password: SecretRef::file("/pw"),
             maintenance_cron: None,
             check_cron: None,

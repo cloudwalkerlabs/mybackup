@@ -9,7 +9,7 @@ write restores to disk. Treat access to it like root access to the data it prote
   file). There are no accounts or roles: whoever has the password can read all backed-up
   data (browse, download, restore), change sources and repositories, and approve deletion
   of old snapshots.
-- **Configuration is privileged.** Repository locations (local paths, S3 endpoints) and the
+- **Configuration is privileged.** Repository locations (local paths, S3 endpoints, REST URLs) and the
   restore root are chosen by the administrator; the service will reach any endpoint and read
   any path it is configured with (SSRF and host access are within the admin's power by
   design). Do not hand the UI to people you would not give a shell on the host.
@@ -56,7 +56,7 @@ write restores to disk. Treat access to it like root access to the data it prote
 
 ## Secrets
 
-- Admin password, repository passwords and S3 keys are read from files or environment
+- Admin password, repository passwords, S3 keys and REST passwords are read from files or environment
   variables; they are never returned by the API, written to logs, stored in `state.db` or
   in `config.toml` (only references are).
 - Passwords entered in the UI are stored as 0600 files in `<state dir>/secrets/`.

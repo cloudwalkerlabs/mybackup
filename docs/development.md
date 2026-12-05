@@ -33,6 +33,22 @@ Each test uses a random prefix in the `bm-test` bucket. Variables: `BM_TEST_S3_E
 (required), `BM_TEST_S3_BUCKET`, `BM_TEST_S3_REGION`, `BM_TEST_S3_ACCESS_KEY`,
 `BM_TEST_S3_SECRET_KEY`.
 
+### REST server tests
+
+Tests named `rest_*` are `#[ignore]` and need a Restic REST server. `scripts/rest-test.sh`
+runs a throwaway official `rest-server` container with basic auth (its password contains
+URL-special characters on purpose):
+
+```sh
+scripts/rest-test.sh start
+eval "$(scripts/rest-test.sh env)"   # BM_TEST_REST_URL, _USER, _PASSWORD
+cargo test --locked -- --ignored rest_
+scripts/restic-compat.sh target/release/backup-manager   # adds the REST directions
+scripts/rest-test.sh stop
+```
+
+Each test uses a random repository path on the server.
+
 ### Restic compatibility
 
 ```sh
@@ -126,4 +142,6 @@ backup-manager engine selftest                # self-contained round trip
 
 S3: `BACKUP_REPOSITORY=s3://<bucket>/<prefix>` plus `BACKUP_S3_ENDPOINT`,
 `BACKUP_S3_ACCESS_KEY_ID`, `BACKUP_S3_SECRET_ACCESS_KEY_FILE`, optional `BACKUP_S3_REGION`.
+REST: `BACKUP_REPOSITORY=rest:http(s)://<host>[:port]/<path>`, optionally
+`BACKUP_REST_USERNAME` with `BACKUP_REST_PASSWORD_FILE`.
 `BACKUP_SPIKE_REPORT_RSS=1` prints peak RSS on exit.

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use backup_manager::engine::{
-    self, BackendSpec, BackupRequest, CheckDepth, OpContext, RepoSpec, Secret,
+    self, BackendSpec, BackupRequest, CheckDepth, OpContext, RepoSpec, RestAuth, Secret,
 };
 use clap::{Args, Subcommand};
 
@@ -91,6 +91,26 @@ fn spec(cli: &Cli) -> Result<RepoSpec> {
             secret_access_key: Secret::new(
                 std::fs::read_to_string(secret_file)?.trim().to_string(),
             ),
+        }
+    } else if let Some(url) = repo.strip_prefix("rest:") {
+        let auth = match std::env::var("BACKUP_REST_USERNAME") {
+            Ok(username) => {
+                let file = std::env::var("BACKUP_REST_PASSWORD_FILE")
+                    .context("BACKUP_REST_PASSWORD_FILE is required with BACKUP_REST_USERNAME")?;
+                Some(RestAuth {
+                    username,
+                    password: Secret::new(
+                        std::fs::read_to_string(file)?
+                            .trim_end_matches(['\n', '\r'])
+                            .to_string(),
+                    ),
+                })
+            }
+            Err(_) => None,
+        };
+        BackendSpec::Rest {
+            url: url.to_string(),
+            auth,
         }
     } else {
         BackendSpec::Local { path: repo.into() }

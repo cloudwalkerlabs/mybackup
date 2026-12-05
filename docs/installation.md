@@ -14,7 +14,7 @@ What you need in any setup:
 - a **state directory** (configuration, operational database, stored secrets), writable;
 - a **restore directory**: restores are only ever written into new directories below it;
 - read access to the data to back up, and a repository location (a local path on another
-  disk, or S3-compatible storage);
+  disk, S3-compatible storage, or a Restic REST server);
 - a **repository password** per repository, **kept somewhere else as well**. Without it the
   backups cannot be read by anyone, including you.
 

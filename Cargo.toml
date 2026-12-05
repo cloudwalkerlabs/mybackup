@@ -11,7 +11,7 @@ description = "Source-centric, single-node backup manager built on Rustic (worki
 # Rustic is pinned exactly; upgrades are deliberate and re-run the M0 test suite.
 # See docs/adr/0001-rustic-version-and-backends.md.
 rustic_core = "=0.14.0"
-rustic_backend = { version = "=0.8.0", default-features = false, features = ["opendal"] }
+rustic_backend = { version = "=0.8.0", default-features = false, features = ["opendal", "rest"] }
 bytes = "1"
 thiserror = "2"
 clap = { version = "4", features = ["derive", "env"] }
@@ -39,6 +39,8 @@ uuid = { version = "1.29.3", features = ["v4", "serde"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 tokio-stream = { version = "0.1.19", features = ["sync"] }
 # Already a Rustic dependency; used for statvfs (free space before a restore).
+# Already a reqwest/Rustic dependency; parses and normalizes REST repository URLs.
+url = "2.5.9"
 nix = { version = "0.32", default-features = false, features = ["fs"] }
 
 [dev-dependencies]
