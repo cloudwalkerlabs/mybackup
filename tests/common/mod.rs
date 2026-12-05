@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+pub mod harness;
+
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;

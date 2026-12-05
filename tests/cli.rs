@@ -171,3 +171,81 @@ fn wait(child: &mut Child, timeout: Duration) -> std::process::ExitStatus {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+
+#[test]
+fn backup_command_queues_and_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    std::fs::write(d.join("admin"), "pw\n").unwrap();
+    std::fs::write(d.join("repo-pw"), "repo-pw\n").unwrap();
+    std::fs::create_dir_all(d.join("data/sub")).unwrap();
+    std::fs::write(d.join("data/sub/file.txt"), "hello\n").unwrap();
+    std::fs::create_dir_all(d.join("state")).unwrap();
+    backup_manager::engine::init(
+        &backup_manager::engine::RepoSpec {
+            backend: backup_manager::engine::BackendSpec::Local {
+                path: d.join("repo"),
+            },
+            password: backup_manager::engine::Secret::new("repo-pw"),
+            cache_dir: None,
+        },
+        &Default::default(),
+    )
+    .unwrap();
+    std::fs::write(
+        d.join("state/config.toml"),
+        format!(
+            "[[repositories]]\nid = \"11111111-1111-4111-8111-111111111111\"\nname = \"nas\"\n\
+             backend = \"local\"\nlocation = \"{repo}\"\npassword = {{ file = \"{pw}\" }}\n\n\
+             [[sources]]\nid = \"33333333-3333-4333-8333-333333333333\"\nname = \"Apps\"\n\
+             paths = [\"{data}\"]\n\n[[sources.destinations]]\n\
+             repository_id = \"11111111-1111-4111-8111-111111111111\"\n\
+             retention = {{ last = 3 }}\n",
+            repo = d.join("repo").display(),
+            pw = d.join("repo-pw").display(),
+            data = d.join("data").display(),
+        ),
+    )
+    .unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let listen = format!("127.0.0.1:{port}");
+    let mut cmd = Command::new(BIN);
+    cmd.env_clear()
+        .env("BACKUP_STATE_DIR", d.join("state"))
+        .env("BACKUP_ADMIN_PASSWORD_FILE", d.join("admin"))
+        .env("BACKUP_LISTEN", &listen)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let _server = Server(cmd.spawn().unwrap());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !run_with_listen(d, &listen, &["health"]).status.success() {
+        assert!(Instant::now() < deadline, "server never became ready");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    let o = run_with_listen(d, &listen, &["backup", "apps", "--wait"]);
+    let t = text(&o);
+    assert!(o.status.success(), "{t}");
+    assert!(t.contains("state: succeeded"), "{t}");
+    assert!(t.contains("nas: succeeded, snapshot "), "{t}");
+
+    let o = run_with_listen(d, &listen, &["backup", "Apps", "-r", "nas"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(
+        text(&o).contains(" created (1 destination(s))"),
+        "{}",
+        text(&o)
+    );
+
+    let o = run_with_listen(d, &listen, &["backup", "nope"]);
+    assert!(!o.status.success());
+    assert!(
+        text(&o).contains("no source named or with id \"nope\""),
+        "{}",
+        text(&o)
+    );
+}
