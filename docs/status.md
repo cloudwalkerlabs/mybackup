@@ -211,3 +211,15 @@ pass ✅ (CI runs 47507182884, 47507182894). Not production-ready: see open item
   disk-full on restore. Restore still needs ~1.3 GiB.
 - Project name and license are undecided (PLAN.md §16); the image is published as
   `ghcr.io/cloudwalkerlabs/mybackup`.
+
+## Post-MVP — backends
+
+| Item | Result | Evidence |
+|---|---|---|
+| Restic REST server backend (PLAN.md §9 "evaluate REST") | ✅ native `rustic_backend` `rest` feature; config, API, UI; basic auth via secret reference; URL credentials redacted from engine errors | [ADR 0012](adr/0012-rest-backend.md), `tests/engine.rs` `rest_*`, `tests/api.rs` `rest_*`, `scripts/restic-compat.sh` (REST directions), CI `REST server integration tests` |
+| SFTP | ⏳ not evaluated | — |
+
+### Carried forward / open
+
+- REST: no custom CA / client certificate yet (system trust store only); wrong HTTP
+  credentials are a retryable `backend` error, not `credentials` (Rustic 0.14 limitation).

@@ -1,6 +1,6 @@
 # ADR 0001 — Rustic version, backend features and adapter boundary
 
-Status: Accepted (M0, 2026-12-05)
+Status: Accepted (M0, 2026-12-05); backend set extended by [0012](0012-rest-backend.md)
 
 ## Context
 

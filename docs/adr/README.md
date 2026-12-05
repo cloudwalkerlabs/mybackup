@@ -19,3 +19,4 @@ Each ADR records one substantive decision or deviation from `PLAN.md`.
 | [0008](0008-retention-and-maintenance.md) | Retention and repository maintenance | Accepted |
 | [0009](0009-web-frontend.md) | Web frontend | Accepted |
 | [0010](0010-release-and-upgrades.md) | Release pipeline, image and upgrades | Accepted |
+| [0012](0012-rest-backend.md) | Restic REST server backend | Accepted |

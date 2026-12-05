@@ -54,7 +54,20 @@ values, only references:
 password = { file = "/run/secrets/nas_password" }   # or { env = "NAS_PASSWORD" }
 ```
 
-Through the API (and the web UI) a repository password or S3 secret key may also be given
+Repository backends ([ADR 0012](adr/0012-rest-backend.md) for REST):
+
+| `backend` | `location` | Extra block |
+|---|---|---|
+| `local` | absolute path | — |
+| `s3` | `s3://bucket[/prefix]` | `[repositories.s3]` endpoint, region, access key, secret key |
+| `rest` | `http(s)://host[:port][/path]` (Restic `rest:` URL without the prefix) | optional `[repositories.rest]` `username` and `password` (HTTP basic auth) |
+
+REST notes: never put credentials in the URL (refused); use `https` outside trusted
+networks; the server's certificate must be trusted by the system store (no custom CA yet).
+An `--append-only` server refuses deletes, so mark such a repository `shared` and prune on
+the server. Wrong HTTP credentials show as a `backend` error (HTTP 401) and are retried.
+
+Through the API (and the web UI) a repository password, S3 secret key or REST password may also be given
 as a value, `{"value": "..."}`: the server stores it in a new 0600 file below
 `<state dir>/secrets/` and writes only that file's path to the config. Values are never
 returned; replacing or removing the reference deletes the file.
