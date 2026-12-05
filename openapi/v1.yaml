@@ -49,6 +49,43 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /events:
+    get:
+      tags:
+      - operations
+      summary: |-
+        Server-sent events: `operation` (state changes, full operation), `run` (full run),
+        `progress` (`{operation_id, progress}` about once per second while running) and
+        `resync` (events were missed: refetch). Best effort; REST state is authoritative.
+      operationId: events
+      responses:
+        '200':
+          description: Event stream
+          content:
+            text/event-stream: {}
+        '503':
+          description: Too many event streams
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /health:
+    get:
+      tags:
+      - health
+      summary: Global protection status with every source and repository.
+      operationId: global
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
   /info:
     get:
       tags:
@@ -61,6 +98,117 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Info'
+  /operations:
+    get:
+      tags:
+      - operations
+      summary: Queue and history of operations, newest first.
+      operationId: list_operations
+      parameters:
+      - name: state
+        in: path
+        required: true
+        schema:
+          oneOf:
+          - $ref: '#/components/schemas/OpState'
+          - type: 'null'
+      - name: kind
+        in: path
+        required: true
+        schema:
+          oneOf:
+          - $ref: '#/components/schemas/OpKind'
+          - type: 'null'
+      - name: repository_id
+        in: path
+        required: true
+        schema:
+          type:
+          - string
+          - 'null'
+          format: uuid
+      - name: source_id
+        in: path
+        required: true
+        schema:
+          type:
+          - string
+          - 'null'
+          format: uuid
+      - name: limit
+        in: path
+        description: Maximum number of items (1–200, default 50), newest first.
+        required: true
+        schema:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          minimum: 0
+      - name: cursor
+        in: path
+        description: '`next_cursor` of the previous page.'
+        required: true
+        schema:
+          type:
+          - string
+          - 'null'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Page_Operation'
+  /operations/{id}:
+    get:
+      tags:
+      - operations
+      summary: An operation with its progress and outcome.
+      operationId: get_operation
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Operation'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /operations/{id}/cancel:
+    post:
+      tags:
+      - operations
+      summary: |-
+        Request cancellation. A waiting operation is cancelled at once; a running one moves to
+        `cancel_requested` until it actually stops (it may still finish successfully).
+      operationId: cancel_operation
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '202':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Operation'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /repositories:
     get:
       tags:
@@ -194,6 +342,102 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /repositories/{id}/checks:
+    post:
+      tags:
+      - repositories
+      summary: |-
+        Queue an integrity check. Checks are serialized like maintenance: they wait for running
+        operations on the repository, and new ones wait for the check.
+      operationId: check
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        description: Optional
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CheckRequest'
+        required: true
+      responses:
+        '202':
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Operation'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /repositories/{id}/health:
+    get:
+      tags:
+      - health
+      summary: 'Health of one repository: connectivity and integrity-check evidence.'
+      operationId: repository
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepositoryHealth'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepositoryHealth'
+  /repositories/{id}/init:
+    post:
+      tags:
+      - repositories
+      summary: |-
+        Create a new repository at the configured location. Never re-initializes: fails with
+        `already_initialized` if a repository exists there. Runs alone on the repository.
+      operationId: init
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '202':
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Operation'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /repositories/{id}/test:
     post:
       tags:
@@ -216,6 +460,56 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/TestResult'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /runs/{id}:
+    get:
+      tags:
+      - runs
+      summary: A run with its destination operations.
+      operationId: get
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Run'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /runs/{id}/cancel:
+    post:
+      tags:
+      - runs
+      summary: |-
+        Request cancellation of every unfinished destination of a run. Running backups stop
+        cooperatively and never commit a partial snapshot; read the run for the actual outcome.
+      operationId: cancel_run
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '202':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Run'
         '404':
           content:
             application/json:
@@ -517,6 +811,167 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /sources/{id}/destinations/{repository_id}/health:
+    get:
+      tags:
+      - health
+      summary: Health of one destination (source → repository).
+      operationId: destination
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: repository_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DestinationHealth'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DestinationHealth'
+  /sources/{id}/health:
+    get:
+      tags:
+      - health
+      summary: Health of one source and its destinations.
+      operationId: source
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SourceHealth'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SourceHealth'
+  /sources/{id}/runs:
+    get:
+      tags:
+      - runs
+      summary: Run history of a source with destination results, newest first.
+      operationId: list
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: limit
+        in: path
+        description: Maximum number of items (1–200, default 50), newest first.
+        required: true
+        schema:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          minimum: 0
+      - name: cursor
+        in: path
+        description: '`next_cursor` of the previous page.'
+        required: true
+        schema:
+          type:
+          - string
+          - 'null'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Page_Run'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    post:
+      tags:
+      - runs
+      summary: |-
+        Trigger a backup of a source to all or selected destinations. Returns the run (possibly
+        an existing queued run it was merged into). Send `Idempotency-Key` to make retries of
+        this request safe.
+      operationId: trigger
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: Idempotency-Key
+        in: header
+        description: Client-chosen key; repeats return the same run
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
+      requestBody:
+        description: Optional
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RunRequest'
+        required: true
+      responses:
+        '202':
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunAccepted'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
 components:
   schemas:
     AuditEvent:
@@ -558,6 +1013,13 @@ components:
       enum:
       - local
       - s3
+    CheckRequest:
+      type: object
+      properties:
+        read_data:
+          type: boolean
+          description: Also read and verify all pack data (slow, downloads the whole repository).
+      additionalProperties: false
     CredentialStatus:
       type: object
       description: Whether each secret reference currently resolves. Values are never returned.
@@ -590,6 +1052,66 @@ components:
         retention:
           $ref: '#/components/schemas/Retention'
       additionalProperties: false
+    DestinationHealth:
+      type: object
+      required:
+      - source_id
+      - repository_id
+      - repository_name
+      - status
+      - reasons
+      properties:
+        active:
+          oneOf:
+          - $ref: '#/components/schemas/OpState'
+            description: A backup is queued, running or waiting to retry.
+          - type: 'null'
+        age_seconds:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          description: Seconds since the last successful backup.
+        last_attempt_at:
+          type:
+          - string
+          - 'null'
+        last_attempt_state:
+          oneOf:
+          - $ref: '#/components/schemas/OpState'
+          - type: 'null'
+        last_error_category:
+          type:
+          - string
+          - 'null'
+        last_snapshot_id:
+          type:
+          - string
+          - 'null'
+        last_success_at:
+          type:
+          - string
+          - 'null'
+        max_backup_age_seconds:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          description: Freshness objective (`max_backup_age`), if configured.
+        reasons:
+          type: array
+          items:
+            $ref: '#/components/schemas/Reason'
+        repository_id:
+          type: string
+          format: uuid
+        repository_name:
+          type: string
+        source_id:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/Status'
     DestinationPatch:
       type: object
       properties:
@@ -606,6 +1128,41 @@ components:
           - $ref: '#/components/schemas/Retention'
           - type: 'null'
       additionalProperties: false
+    Disposition:
+      type: string
+      enum:
+      - created
+      - coalesced
+      - idempotent
+    Health:
+      type: object
+      description: Global protection status. Separate from daemon readiness (`/health/ready`).
+      required:
+      - status
+      - reasons
+      - observed_at
+      - scheduler
+      - sources
+      - repositories
+      properties:
+        observed_at:
+          type: string
+        reasons:
+          type: array
+          items:
+            $ref: '#/components/schemas/Reason'
+        repositories:
+          type: array
+          items:
+            $ref: '#/components/schemas/RepositoryHealth'
+        scheduler:
+          $ref: '#/components/schemas/SchedulerHealth'
+        sources:
+          type: array
+          items:
+            $ref: '#/components/schemas/SourceHealth'
+        status:
+          $ref: '#/components/schemas/Status'
     IdentityView:
       type: object
       description: Identity observed by the last successful connectivity test.
@@ -888,6 +1445,360 @@ components:
           - 'null'
           description: IANA time zone; defaults to `UTC`.
       additionalProperties: false
+    OpError:
+      type: object
+      required:
+      - category
+      - message
+      properties:
+        category:
+          type: string
+          description: Stable machine-readable category, e.g. `backend`, `credentials`, `not_initialized`.
+        detail:
+          type:
+          - string
+          - 'null'
+          description: Diagnostic detail from the engine (may contain paths or URLs, never secrets).
+        message:
+          type: string
+          description: Human-readable explanation of the category.
+    OpKind:
+      type: string
+      description: What an operation does.
+      enum:
+      - backup
+      - init
+      - check
+    OpParams:
+      type: object
+      description: Operation parameters.
+      properties:
+        read_data:
+          type: boolean
+          description: 'Check: read and verify all pack data, not only metadata.'
+    OpResult:
+      type: object
+      description: Result details of a finished operation. Fields depend on the kind.
+      properties:
+        bytes_added:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          description: Physical bytes added to the repository (after deduplication and compression).
+          minimum: 0
+        bytes_processed:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          description: Logical bytes read from the source.
+          minimum: 0
+        check_depth:
+          type:
+          - string
+          - 'null'
+          description: 'Check: `metadata` or `full_data`.'
+        files_changed:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          minimum: 0
+        files_new:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          minimum: 0
+        files_unmodified:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          minimum: 0
+        item_errors:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          description: |-
+            Backup: source items that could not be read. Non-zero means the snapshot is
+            incomplete and does not count as a fully healthy backup.
+          minimum: 0
+        parent_snapshot_id:
+          type:
+          - string
+          - 'null'
+        repository_identity:
+          type:
+          - string
+          - 'null'
+          description: 'Init/check/backup: the repository identity that was opened (full hex).'
+    OpState:
+      type: string
+      description: Operation state (PLAN.md §6).
+      enum:
+      - queued
+      - running
+      - retry_wait
+      - cancel_requested
+      - succeeded
+      - failed
+      - cancelled
+      - interrupted
+    Operation:
+      type: object
+      description: An operation as stored and returned by the API.
+      required:
+      - id
+      - kind
+      - repository_id
+      - state
+      - params
+      - attempt
+      - max_attempts
+      - cancel_requested
+      - created_at
+      properties:
+        attempt:
+          type: integer
+          format: int32
+          description: Attempts started so far.
+          minimum: 0
+        cancel_requested:
+          type: boolean
+        config_revision:
+          type:
+          - string
+          - 'null'
+          description: Configuration revision the latest attempt ran with.
+        created_at:
+          type: string
+        error:
+          oneOf:
+          - $ref: '#/components/schemas/OpError'
+          - type: 'null'
+        finished_at:
+          type:
+          - string
+          - 'null'
+        heartbeat_at:
+          type:
+          - string
+          - 'null'
+        id:
+          type: string
+          format: uuid
+        kind:
+          $ref: '#/components/schemas/OpKind'
+        max_attempts:
+          type: integer
+          format: int32
+          minimum: 0
+        params:
+          $ref: '#/components/schemas/OpParams'
+        progress:
+          oneOf:
+          - $ref: '#/components/schemas/Progress'
+          - type: 'null'
+        reconciled:
+          type: boolean
+          description: The outcome was established after a restart (e.g. a committed snapshot was found).
+        repository_id:
+          type: string
+          format: uuid
+        result:
+          oneOf:
+          - $ref: '#/components/schemas/OpResult'
+          - type: 'null'
+        retry_at:
+          type:
+          - string
+          - 'null'
+          description: When the next automatic attempt is due (state `retry_wait`).
+        run_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        snapshot_id:
+          type:
+          - string
+          - 'null'
+          description: Full snapshot id created by a backup.
+        source_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        started_at:
+          type:
+          - string
+          - 'null'
+        state:
+          $ref: '#/components/schemas/OpState'
+    Page_Operation:
+      type: object
+      description: A page of a long list, newest first.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            description: An operation as stored and returned by the API.
+            required:
+            - id
+            - kind
+            - repository_id
+            - state
+            - params
+            - attempt
+            - max_attempts
+            - cancel_requested
+            - created_at
+            properties:
+              attempt:
+                type: integer
+                format: int32
+                description: Attempts started so far.
+                minimum: 0
+              cancel_requested:
+                type: boolean
+              config_revision:
+                type:
+                - string
+                - 'null'
+                description: Configuration revision the latest attempt ran with.
+              created_at:
+                type: string
+              error:
+                oneOf:
+                - $ref: '#/components/schemas/OpError'
+                - type: 'null'
+              finished_at:
+                type:
+                - string
+                - 'null'
+              heartbeat_at:
+                type:
+                - string
+                - 'null'
+              id:
+                type: string
+                format: uuid
+              kind:
+                $ref: '#/components/schemas/OpKind'
+              max_attempts:
+                type: integer
+                format: int32
+                minimum: 0
+              params:
+                $ref: '#/components/schemas/OpParams'
+              progress:
+                oneOf:
+                - $ref: '#/components/schemas/Progress'
+                - type: 'null'
+              reconciled:
+                type: boolean
+                description: The outcome was established after a restart (e.g. a committed snapshot was found).
+              repository_id:
+                type: string
+                format: uuid
+              result:
+                oneOf:
+                - $ref: '#/components/schemas/OpResult'
+                - type: 'null'
+              retry_at:
+                type:
+                - string
+                - 'null'
+                description: When the next automatic attempt is due (state `retry_wait`).
+              run_id:
+                type:
+                - string
+                - 'null'
+                format: uuid
+              snapshot_id:
+                type:
+                - string
+                - 'null'
+                description: Full snapshot id created by a backup.
+              source_id:
+                type:
+                - string
+                - 'null'
+                format: uuid
+              started_at:
+                type:
+                - string
+                - 'null'
+              state:
+                $ref: '#/components/schemas/OpState'
+        next_cursor:
+          type:
+          - string
+          - 'null'
+          description: Pass as `cursor` to get the next (older) page; absent on the last page.
+    Page_Run:
+      type: object
+      description: A page of a long list, newest first.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            description: A run with its destination operations.
+            required:
+            - id
+            - source_id
+            - trigger
+            - state
+            - incomplete
+            - created_at
+            - destinations
+            properties:
+              created_at:
+                type: string
+              destinations:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Operation'
+              finished_at:
+                type:
+                - string
+                - 'null'
+              id:
+                type: string
+                format: uuid
+              incomplete:
+                type: boolean
+                description: Some destination succeeded with unreadable source items.
+              scheduled_for:
+                type:
+                - string
+                - 'null'
+                description: Cron instant of a scheduled run (UTC).
+              source_id:
+                type: string
+                format: uuid
+              started_at:
+                type:
+                - string
+                - 'null'
+              state:
+                $ref: '#/components/schemas/RunState'
+              trigger:
+                $ref: '#/components/schemas/Trigger'
+        next_cursor:
+          type:
+          - string
+          - 'null'
+          description: Pass as `cursor` to get the next (older) page; absent on the last page.
     Problem:
       type: object
       description: Problem details (RFC 9457). `code` is stable; `title`/`detail` are for humans.
@@ -918,6 +1829,51 @@ components:
         type:
           type: string
           description: '`urn:backup-manager:problem:<code>`.'
+    Progress:
+      type: object
+      description: Polled progress, persisted at a throttled cadence.
+      required:
+      - phase
+      - total
+      - done
+      - uploaded_bytes
+      - item_errors
+      properties:
+        done:
+          type: integer
+          format: int64
+          minimum: 0
+        item_errors:
+          type: integer
+          format: int64
+          description: Source items that could not be read so far.
+          minimum: 0
+        phase:
+          type: string
+          description: Engine phase label, e.g. `backing up...`.
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+        uploaded_bytes:
+          type: integer
+          format: int64
+          description: Bytes written to the repository so far (after deduplication and compression).
+          minimum: 0
+    Reason:
+      type: object
+      description: Why a status is what it is. `code` is stable.
+      required:
+      - code
+      - message
+      properties:
+        code:
+          type: string
+          description: |-
+            e.g. `never_backed_up`, `stale`, `last_backup_failed`, `incomplete_snapshot`,
+            `no_destinations`, `repository_unreachable`, `check_failed`, `never_checked`.
+        message:
+          type: string
     ReloadResult:
       type: object
       required:
@@ -975,6 +1931,64 @@ components:
             description: Required for `s3`, forbidden for `local`.
           - type: 'null'
       additionalProperties: false
+    RepositoryHealth:
+      type: object
+      required:
+      - repository_id
+      - name
+      - status
+      - reasons
+      properties:
+        last_check_at:
+          type:
+          - string
+          - 'null'
+          description: Latest finished integrity check. A successful upload is not an integrity check.
+        last_check_ok:
+          type:
+          - boolean
+          - 'null'
+        last_check_success_at:
+          type:
+          - string
+          - 'null'
+        last_check_type:
+          type:
+          - string
+          - 'null'
+          description: '`metadata` or `full_data`.'
+        last_error_at:
+          type:
+          - string
+          - 'null'
+        last_error_category:
+          type:
+          - string
+          - 'null'
+        last_full_check_success_at:
+          type:
+          - string
+          - 'null'
+        last_ok_at:
+          type:
+          - string
+          - 'null'
+        name:
+          type: string
+        reachable:
+          type:
+          - boolean
+          - 'null'
+          description: Result of the latest access (operation or connectivity test); absent if unknown.
+        reasons:
+          type: array
+          items:
+            $ref: '#/components/schemas/Reason'
+        repository_id:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/Status'
     RepositoryPatch:
       type: object
       description: |-
@@ -1075,6 +2089,83 @@ components:
           format: int32
           minimum: 0
       additionalProperties: false
+    Run:
+      type: object
+      description: A run with its destination operations.
+      required:
+      - id
+      - source_id
+      - trigger
+      - state
+      - incomplete
+      - created_at
+      - destinations
+      properties:
+        created_at:
+          type: string
+        destinations:
+          type: array
+          items:
+            $ref: '#/components/schemas/Operation'
+        finished_at:
+          type:
+          - string
+          - 'null'
+        id:
+          type: string
+          format: uuid
+        incomplete:
+          type: boolean
+          description: Some destination succeeded with unreadable source items.
+        scheduled_for:
+          type:
+          - string
+          - 'null'
+          description: Cron instant of a scheduled run (UTC).
+        source_id:
+          type: string
+          format: uuid
+        started_at:
+          type:
+          - string
+          - 'null'
+        state:
+          $ref: '#/components/schemas/RunState'
+        trigger:
+          $ref: '#/components/schemas/Trigger'
+    RunAccepted:
+      type: object
+      required:
+      - disposition
+      - run
+      properties:
+        disposition:
+          $ref: '#/components/schemas/Disposition'
+        run:
+          $ref: '#/components/schemas/Run'
+    RunRequest:
+      type: object
+      properties:
+        destinations:
+          type: array
+          items:
+            type: string
+            format: uuid
+          description: |-
+            Repository ids of the destinations to back up; all enabled destinations when
+            omitted. Use this to retry only the destinations that failed.
+      additionalProperties: false
+    RunState:
+      type: string
+      description: 'Run state: an aggregate of its destination operations.'
+      enum:
+      - queued
+      - running
+      - succeeded
+      - partial
+      - failed
+      - cancelled
+      - interrupted
     S3Options:
       type: object
       required:
@@ -1092,6 +2183,27 @@ components:
         secret_access_key:
           $ref: '#/components/schemas/SecretRef'
       additionalProperties: false
+    SchedulerHealth:
+      type: object
+      required:
+      - ok
+      - running
+      - queued
+      properties:
+        last_tick_at:
+          type:
+          - string
+          - 'null'
+        ok:
+          type: boolean
+        queued:
+          type: integer
+          format: int64
+          minimum: 0
+        running:
+          type: integer
+          format: int64
+          minimum: 0
     SecretRef:
       type: object
       description: Where a secret value comes from. Exactly one field must be set.
@@ -1157,6 +2269,39 @@ components:
           type: string
           description: IANA time zone for `cron`.
       additionalProperties: false
+    SourceHealth:
+      type: object
+      required:
+      - source_id
+      - name
+      - status
+      - reasons
+      - destinations
+      properties:
+        destinations:
+          type: array
+          items:
+            $ref: '#/components/schemas/DestinationHealth'
+        last_success_at:
+          type:
+          - string
+          - 'null'
+        name:
+          type: string
+        next_due_at:
+          type:
+          - string
+          - 'null'
+          description: Next scheduled run (UTC), if the source has a schedule.
+        reasons:
+          type: array
+          items:
+            $ref: '#/components/schemas/Reason'
+        source_id:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/Status'
     SourcePatch:
       type: object
       description: Partial update. Absent fields are kept; `null` clears optional fields.
@@ -1194,6 +2339,15 @@ components:
           - string
           - 'null'
       additionalProperties: false
+    Status:
+      type: string
+      enum:
+      - healthy
+      - degraded
+      - unprotected
+      - unavailable
+      - unknown
+      - disabled
     TestError:
       type: object
       required:
@@ -1240,6 +2394,11 @@ components:
           type:
           - string
           - 'null'
+    Trigger:
+      type: string
+      enum:
+      - manual
+      - scheduled
   securitySchemes:
     basic:
       type: http
@@ -1251,5 +2410,11 @@ tags:
   description: Protected sources and their destinations
 - name: repositories
   description: Backup repositories (storage)
+- name: runs
+  description: 'Backup runs: one source fanned out to its destinations'
+- name: operations
+  description: Queued, running and finished operations; events
+- name: health
+  description: Protection and repository health
 - name: system
   description: Server information and configuration

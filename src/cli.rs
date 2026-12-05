@@ -79,6 +79,24 @@ enum Command {
         #[arg(long, env = "BACKUP_URL")]
         url: Option<String>,
     },
+    /// Back up a source now through the running service
+    #[command(long_about = "Back up a source now through the running service.\n\n\
+        Queues a run for all enabled destinations of the source, or only the given ones \
+        (e.g. to retry a failed destination). With --wait, follows the run and exits with \
+        0 when every destination succeeded, 2 when only some did, 1 otherwise.")]
+    Backup {
+        /// Source id or name
+        source: String,
+        /// Only these destinations (repository id or name); repeatable
+        #[arg(long = "repository", short = 'r', value_name = "REPOSITORY")]
+        repositories: Vec<String>,
+        /// Wait for the run to finish and report each destination
+        #[arg(long)]
+        wait: bool,
+        /// Service base URL [default: derived from the listen address]
+        #[arg(long, env = "BACKUP_URL")]
+        url: Option<String>,
+    },
     /// Print the version
     Version,
     /// Low-level repository tools for testing (unstable)
@@ -155,6 +173,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
             cmd: ConfigCmd::Reload { url },
         } => runtime()?.block_on(reload(&o, url)),
         Command::Health { url } => runtime()?.block_on(health(&o, url)),
+        Command::Backup {
+            source,
+            repositories,
+            wait,
+            url,
+        } => runtime()?.block_on(backup(&o, url, &source, &repositories, wait)),
         Command::Version => {
             println!("backup-manager {}", env!("CARGO_PKG_VERSION"));
             Ok(ExitCode::SUCCESS)
@@ -314,4 +338,142 @@ async fn reload(o: &Overrides, url: Option<String>) -> Result<ExitCode> {
         );
     }
     Ok(ExitCode::FAILURE)
+}
+
+/// Resolves an id-or-name against `GET <path>` items (`id`, `name`).
+async fn resolve(c: &Client, path: &str, what: &str, key: &str) -> Result<String> {
+    let r = c
+        .request(reqwest::Method::GET, path)
+        .send()
+        .await
+        .context("contacting the service")?;
+    if !r.status().is_success() {
+        bail!("listing {what}s failed: HTTP {}", r.status());
+    }
+    let body: serde_json::Value = r.json().await?;
+    let items = body["items"].as_array().cloned().unwrap_or_default();
+    let found: Vec<&serde_json::Value> = items
+        .iter()
+        .filter(|i| {
+            i["id"].as_str() == Some(key)
+                || i["name"]
+                    .as_str()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(key))
+        })
+        .collect();
+    match found.as_slice() {
+        [one] => Ok(one["id"].as_str().unwrap_or_default().to_string()),
+        [] => bail!("no {what} named or with id {key:?}"),
+        _ => bail!("{what} {key:?} is ambiguous"),
+    }
+}
+
+fn problem(body: &serde_json::Value) -> String {
+    let mut s = body["detail"].as_str().unwrap_or("").to_string();
+    for e in body["errors"].as_array().into_iter().flatten() {
+        s.push_str(&format!(
+            "\n  {}: {}",
+            e["field"].as_str().unwrap_or("?"),
+            e["message"].as_str().unwrap_or("?")
+        ));
+    }
+    s
+}
+
+async fn backup(
+    o: &Overrides,
+    url: Option<String>,
+    source: &str,
+    repositories: &[String],
+    wait: bool,
+) -> Result<ExitCode> {
+    let c = Client::new(o, url)?;
+    let source_id = resolve(&c, "/api/v1/sources", "source", source).await?;
+    let mut destinations = vec![];
+    for r in repositories {
+        destinations.push(resolve(&c, "/api/v1/repositories", "repository", r).await?);
+    }
+    let r = c
+        .request(
+            reqwest::Method::POST,
+            &format!("/api/v1/sources/{source_id}/runs"),
+        )
+        .json(&serde_json::json!({ "destinations": destinations }))
+        .send()
+        .await
+        .context("contacting the service")?;
+    let status = r.status();
+    let body: serde_json::Value = r.json().await.unwrap_or_default();
+    if !status.is_success() {
+        bail!("run rejected ({status}): {}", problem(&body));
+    }
+    let run_id = body["run"]["id"].as_str().unwrap_or_default().to_string();
+    println!(
+        "run {run_id} {} ({} destination(s))",
+        body["disposition"].as_str().unwrap_or("queued"),
+        body["run"]["destinations"].as_array().map_or(0, Vec::len)
+    );
+    if !wait {
+        return Ok(ExitCode::SUCCESS);
+    }
+    let names: std::collections::HashMap<String, String> = {
+        let r = c
+            .request(reqwest::Method::GET, "/api/v1/repositories")
+            .send()
+            .await?;
+        let v: serde_json::Value = r.json().await.unwrap_or_default();
+        v["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|i| {
+                Some((
+                    i["id"].as_str()?.to_string(),
+                    i["name"].as_str()?.to_string(),
+                ))
+            })
+            .collect()
+    };
+    let mut last = String::new();
+    loop {
+        let r = c
+            .request(reqwest::Method::GET, &format!("/api/v1/runs/{run_id}"))
+            .send()
+            .await
+            .context("contacting the service")?;
+        let run: serde_json::Value = r.json().await?;
+        let state = run["state"].as_str().unwrap_or("unknown").to_string();
+        if state != last {
+            println!("state: {state}");
+            last = state.clone();
+        }
+        if !matches!(state.as_str(), "queued" | "running") {
+            for d in run["destinations"].as_array().into_iter().flatten() {
+                let repo = d["repository_id"].as_str().unwrap_or("?");
+                let name = names.get(repo).map_or(repo, String::as_str);
+                let outcome = match d["state"].as_str() {
+                    Some("succeeded") => format!(
+                        "succeeded, snapshot {}{}",
+                        d["snapshot_id"].as_str().unwrap_or("?"),
+                        match d["result"]["item_errors"].as_u64() {
+                            Some(n) if n > 0 => format!(" (INCOMPLETE: {n} unreadable item(s))"),
+                            _ => String::new(),
+                        }
+                    ),
+                    Some(s) => format!(
+                        "{s}: {}",
+                        d["error"]["message"].as_str().unwrap_or("no details")
+                    ),
+                    None => "unknown".into(),
+                };
+                println!("  {name}: {outcome}");
+            }
+            return Ok(match state.as_str() {
+                "succeeded" => ExitCode::SUCCESS,
+                "partial" => ExitCode::from(2),
+                _ => ExitCode::FAILURE,
+            });
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
 }

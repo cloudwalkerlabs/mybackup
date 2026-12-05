@@ -468,6 +468,17 @@ pub async fn test(
             fail(category, message.into())
         }
     };
+    // Connectivity evidence for repository health (a panic says nothing about storage).
+    let evidence = match &result.error {
+        None => Some(None),
+        Some(e) if e.category == "internal" => None,
+        Some(e) => Some(Some(e.category.clone())),
+    };
+    if let Some(category) = evidence {
+        st.store()
+            .record_repository_access(id, category.as_deref())
+            .await?;
+    }
     st.audit(
         "repository.test",
         ("repository", id),
