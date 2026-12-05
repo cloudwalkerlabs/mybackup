@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Cross-compatibility between this project's embedded Rustic and the official Restic,
+# which is used here as a TEST-ONLY tool via a container (never by product code).
+#   1. Restic writes a repository -> we list, browse, stream and restore it.
+#   2. We write a repository     -> Restic checks (--read-data) and restores it.
+# Usage: scripts/restic-compat.sh [path-to-backup-manager-binary]
+set -euo pipefail
+ENGINE=${CONTAINER_ENGINE:-$(command -v podman || command -v docker)}
+RESTIC_IMAGE=${RESTIC_IMAGE:-docker.io/restic/restic:0.20.0}
+BIN=$(realpath "${1:-target/release/backup-manager}")
+[ -x "$BIN" ] || { echo "build first: cargo build --release" >&2; exit 2; }
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/bm-restic-compat.XXXXXX")
+trap 'rm -rf "$WORK"' EXIT
+mkdir -p "$WORK/src/dir/sub"
+printf 'hello\n' > "$WORK/src/hello.txt"
+: > "$WORK/src/empty.txt"
+head -c 3000000 /dev/urandom > "$WORK/src/dir/sub/big.bin"
+head -c 1234 /dev/urandom > "$WORK/src/dir/small.bin"
+printf 'odd\n' > "$WORK/src/$(printf 'non-utf8-\xff.txt')"
+ln -s hello.txt "$WORK/src/link"
+echo "compat-password" > "$WORK/pw"
+
+manifest() { (cd "$1" && find . -type f -print0 | sort -z | xargs -0 sha256sum; \
+              find . -type l -printf '%p -> %l\n' | sort); }
+
+# Run Restic as the invoking user so restored files stay removable (rootless podman).
+USERNS=()
+case "$ENGINE" in *podman) USERNS=(--userns=keep-id) ;; *) USERNS=(--user "$(id -u):$(id -g)") ;; esac
+restic() {
+  "$ENGINE" run --rm "${USERNS[@]}" -e RESTIC_PASSWORD=compat-password \
+    -e XDG_CACHE_HOME=/work/.cache -v "$WORK:/work" "$RESTIC_IMAGE" "$@"
+}
+
+export BACKUP_PASSWORD_FILE="$WORK/pw"
+echo "== 1. Restic-written repository read by backup-manager"
+restic init --repo /work/restic-repo >/dev/null
+# Back up from /work/src so snapshot paths match the host path layout below.
+restic backup --repo /work/restic-repo /work/src >/dev/null
+export BACKUP_REPOSITORY="$WORK/restic-repo"
+"$BIN" check --read-data
+SNAP=$("$BIN" snapshots | awk '{print $1}')
+"$BIN" snapshots | grep -q 'source=-' || { echo "external snapshot should be unattributed"; exit 1; }
+"$BIN" ls "$SNAP" /work/src
+"$BIN" cat "$SNAP" /work/src/dir/sub/big.bin | cmp - "$WORK/src/dir/sub/big.bin"
+"$BIN" restore "$SNAP" /work/src "$WORK/restored-1" >/dev/null
+diff <(manifest "$WORK/src") <(manifest "$WORK/restored-1")
+echo "ok: restic -> backup-manager"
+
+echo "== 2. backup-manager-written repository read by Restic"
+export BACKUP_REPOSITORY="$WORK/bm-repo"
+"$BIN" init >/dev/null
+"$BIN" backup --source-id compat "$WORK/src" >/dev/null
+restic check --read-data --repo /work/bm-repo
+restic snapshots --repo /work/bm-repo
+restic restore latest --repo /work/bm-repo --target /work/restored-2 >/dev/null
+diff <(manifest "$WORK/src") <(manifest "$WORK/restored-2$WORK/src")
+echo "ok: backup-manager -> restic"
+echo "restic compatibility: PASS"
