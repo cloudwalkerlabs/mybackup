@@ -66,6 +66,7 @@ impl Executor for Fake {
             Job::Backup { source, .. } => (OpKind::Backup, Some(source.id)),
             Job::Init { .. } => (OpKind::Init, None),
             Job::Check { .. } => (OpKind::Check, None),
+            Job::Restore { .. } => (OpKind::Restore, None),
         };
         let repo = input.job.repository().id;
         let mut s = self.s.lock().unwrap();
@@ -207,6 +208,7 @@ fn scheduler_on(
             auth: AuthSetting::Insecure,
             config_read_only: true,
             public_liveness: false,
+            restore_root: Some(dir.join("restore")),
         },
         file,
         revision: "test".into(),
@@ -227,6 +229,7 @@ fn limits(max_ops: u32, per_source: u32, per_repo: u32) -> SchedulerSection {
         max_backups_per_repository: Some(per_repo),
         retry_attempts: Some(3),
         retry_delay: Some("1s".into()),
+        ..Default::default()
     }
 }
 
@@ -487,7 +490,7 @@ async fn independent_repositories_progress_during_a_check() {
     let _loop = t.sched.start().await.unwrap();
     let (check, _) = t
         .sched
-        .enqueue_repository_op(OpKind::Check, a.id, OpParams::default())
+        .enqueue_repository_op(OpKind::Check, a.id, OpParams::default(), None)
         .await
         .unwrap();
     eventually("check running", || async { t.fake.running() == 1 }).await;
@@ -538,7 +541,7 @@ async fn a_waiting_check_is_not_starved_by_new_backups() {
     eventually("backup running", || async { t.fake.running() == 1 }).await;
     let (check, _) = t
         .sched
-        .enqueue_repository_op(OpKind::Check, a.id, OpParams::default())
+        .enqueue_repository_op(OpKind::Check, a.id, OpParams::default(), None)
         .await
         .unwrap();
     // The per-repository limit (2) would allow this backup, but the waiting check has
@@ -876,4 +879,156 @@ async fn removed_configuration_cancels_queued_work() {
         category::CONFIG_REMOVED
     );
     assert!(t.fake.started().is_empty());
+}
+
+fn restore_params(target: &str) -> OpParams {
+    OpParams {
+        restore: Some(crate::ops::RestoreParams {
+            snapshot_id: "ab".repeat(32),
+            paths: vec![crate::recovery::SnapshotPath::new(std::path::Path::new(
+                "/",
+            ))],
+            target: target.into(),
+            conflict: crate::recovery::ConflictMode::Fail,
+        }),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn reads_hold_off_exclusive_operations_and_are_refused_while_one_waits() {
+    let (a, b) = (repo("a"), repo("b"));
+    let t = setup(ConfigFile {
+        scheduler: limits(4, 2, 2),
+        repositories: vec![a.clone(), b.clone()],
+        ..Default::default()
+    })
+    .await;
+    let _loop = t.sched.start().await.unwrap();
+    let lease = t
+        .sched
+        .acquire_read(a.id, ReadKind::Download)
+        .await
+        .unwrap();
+    let (check, _) = t
+        .sched
+        .enqueue_repository_op(OpKind::Check, a.id, OpParams::default(), None)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(t.fake.started().is_empty(), "the check waits for the read");
+    // New reads cannot starve the waiting check; other repositories are unaffected.
+    assert_eq!(
+        t.sched.acquire_read(a.id, ReadKind::Browse).await.err(),
+        Some(ReadRefused::Busy)
+    );
+    let other = t.sched.acquire_read(b.id, ReadKind::Browse).await.unwrap();
+    drop(lease);
+    eventually("check finished", || async {
+        t.store.operation(check).await.unwrap().unwrap().state == OpState::Succeeded
+    })
+    .await;
+    let again = t.sched.acquire_read(a.id, ReadKind::Browse).await.unwrap();
+
+    // Browse slots are bounded; downloads have their own limit (default 4).
+    let mut held = vec![other, again];
+    while held.len() < BROWSE_SLOTS {
+        held.push(t.sched.acquire_read(b.id, ReadKind::Browse).await.unwrap());
+    }
+    assert_eq!(
+        t.sched.acquire_read(b.id, ReadKind::Browse).await.err(),
+        Some(ReadRefused::TooMany)
+    );
+    let downloads: Vec<_> = futures_util::future::join_all(
+        (0..4).map(|_| t.sched.acquire_read(b.id, ReadKind::Download)),
+    )
+    .await
+    .into_iter()
+    .map(Result::unwrap)
+    .collect();
+    assert_eq!(
+        t.sched.acquire_read(b.id, ReadKind::Download).await.err(),
+        Some(ReadRefused::TooMany)
+    );
+    drop(held);
+    drop(downloads);
+    t.sched
+        .acquire_read(b.id, ReadKind::Download)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn restores_are_limited_run_beside_backups_and_are_never_requeued() {
+    let a = repo("a");
+    let s = source("s", &[&a]);
+    let t = setup(ConfigFile {
+        scheduler: limits(4, 2, 2),
+        repositories: vec![a.clone()],
+        sources: vec![s.clone()],
+        ..Default::default()
+    })
+    .await;
+    t.fake.hold(a.id);
+    let lp = t.sched.start().await.unwrap();
+    let (r1, _) = t
+        .sched
+        .enqueue_repository_op(OpKind::Restore, a.id, restore_params("/r/one"), None)
+        .await
+        .unwrap();
+    let (r2, _) = t
+        .sched
+        .enqueue_repository_op(
+            OpKind::Restore,
+            a.id,
+            restore_params("/r/two"),
+            Some("k".into()),
+        )
+        .await
+        .unwrap();
+    let (r2_again, created) = t
+        .sched
+        .enqueue_repository_op(
+            OpKind::Restore,
+            a.id,
+            restore_params("/r/other"),
+            Some("k".into()),
+        )
+        .await
+        .unwrap();
+    assert_eq!((r2_again, created), (r2, false), "idempotency key");
+    eventually("one restore running", || async { t.fake.running() == 1 }).await;
+    // A backup runs beside the restore (reads and backups may overlap; ADR 0002) ...
+    let run = t
+        .sched
+        .enqueue_manual(s.id, &[], None)
+        .await
+        .unwrap()
+        .run_id;
+    eventually("backup running too", || async { t.fake.running() == 2 }).await;
+    // ... but the second restore waits for the first (max_restores = 1).
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(t.fake.running(), 2);
+    let op = t.store.operation(r1).await.unwrap().unwrap();
+    assert_eq!((op.state, op.max_attempts), (OpState::Running, 1));
+
+    t.sched.shutdown(Duration::from_secs(5)).await;
+    lp.await.unwrap();
+    let op = t.store.operation(r1).await.unwrap().unwrap();
+    assert_eq!(
+        op.state,
+        OpState::Interrupted,
+        "partial output: never re-run"
+    );
+    assert_eq!(op.error.unwrap().category, category::INTERRUPTED);
+    assert_eq!(
+        t.store.operation(r2).await.unwrap().unwrap().state,
+        OpState::Queued
+    );
+    let r = t.store.run(run).await.unwrap().unwrap();
+    assert_eq!(
+        r.destinations[0].state,
+        OpState::Queued,
+        "backups are requeued"
+    );
 }

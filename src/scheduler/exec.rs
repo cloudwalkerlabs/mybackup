@@ -1,14 +1,16 @@
 //! Job execution on a dedicated blocking thread. [`EngineExecutor`] is the production
 //! implementation; tests substitute their own [`Executor`].
 
+use std::path::{Path, PathBuf};
+
 use uuid::Uuid;
 
 use crate::domain::{Repository, Source};
 use crate::engine::{
     self, BackupRequest, CheckDepth, EngineError, ErrorCategory, OpContext, OpenRepo, RepoInfo,
 };
-use crate::ops::{OpResult, category, engine_category};
-use crate::secret;
+use crate::ops::{OpResult, RestoreParams, RestoreResult, category, engine_category};
+use crate::{recovery, secret};
 
 #[derive(Debug, Clone)]
 pub enum Job {
@@ -24,6 +26,12 @@ pub enum Job {
         repository: Repository,
         read_data: bool,
     },
+    Restore {
+        repository: Repository,
+        params: RestoreParams,
+        /// Restore root of the running service.
+        root: PathBuf,
+    },
 }
 
 impl Job {
@@ -31,7 +39,8 @@ impl Job {
         match self {
             Self::Backup { repository, .. }
             | Self::Init { repository }
-            | Self::Check { repository, .. } => repository,
+            | Self::Check { repository, .. }
+            | Self::Restore { repository, .. } => repository,
         }
     }
 }
@@ -109,8 +118,22 @@ fn spec(r: &Repository) -> Result<engine::RepoSpec, JobFailure> {
 /// Refuses to touch a repository whose identity changed at this location, or that another
 /// configured repository also points at (an alias or a clone; ADR 0005).
 fn verify_identity(input: &JobInput, info: &RepoInfo) -> Result<(), JobFailure> {
-    if let Some(known) = &input.known_identity
-        && known != &info.repository_id
+    check_identity(
+        input.known_identity.as_deref(),
+        &input.other_identities,
+        info,
+    )
+}
+
+/// Refuses a repository whose identity changed at its location (`known`), or that another
+/// configured repository also points at (`others`: an alias or a clone; ADR 0005).
+pub fn check_identity(
+    known: Option<&str>,
+    others: &[(String, Uuid)],
+    info: &RepoInfo,
+) -> Result<(), JobFailure> {
+    if let Some(known) = known
+        && known != info.repository_id
     {
         return Err(JobFailure::new(
             category::IDENTITY_CHANGED,
@@ -120,11 +143,7 @@ fn verify_identity(input: &JobInput, info: &RepoInfo) -> Result<(), JobFailure> 
             ),
         ));
     }
-    if let Some((_, other)) = input
-        .other_identities
-        .iter()
-        .find(|(id, _)| id == &info.repository_id)
-    {
+    if let Some((_, other)) = others.iter().find(|(id, _)| id == &info.repository_id) {
         return Err(JobFailure::new(
             category::IDENTITY_CONFLICT,
             format!("configured repository {other} has the same repository identity"),
@@ -189,6 +208,43 @@ impl Executor for EngineExecutor {
                     snapshot_id: None,
                 })
             }
+            Job::Restore { params, root, .. } => {
+                let target = PathBuf::from(&params.target);
+                prepare_target(root, &target)?;
+                let paths = params
+                    .paths
+                    .iter()
+                    .map(|p| p.raw())
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| JobFailure::new(category::INVALID_REQUEST, e))?;
+                let repo = engine::open(&spec, ctx)?;
+                let info = repo.info();
+                verify_identity(input, &info)?;
+                let idx = repo.indexed()?;
+                let done = idx
+                    .restore_into(&params.snapshot_id, &paths, &target, params.conflict.into())
+                    .map_err(|e| match e.category {
+                        ErrorCategory::InvalidConfig => {
+                            JobFailure::new(category::INVALID_REQUEST, e.message)
+                        }
+                        _ => JobFailure::from(e),
+                    })?;
+                Ok(JobOutcome {
+                    result: OpResult {
+                        restore: Some(RestoreResult {
+                            files_restored: done.files_restored,
+                            files_unchanged: done.files_unchanged,
+                            dirs_created: done.dirs_created,
+                            symlinks: done.inspection.symlinks,
+                            bytes_restored: done.bytes_restored,
+                            special_skipped: done.inspection.special_skipped,
+                        }),
+                        ..identity_result(&info)
+                    },
+                    identity: Some(info),
+                    snapshot_id: None,
+                })
+            }
             Job::Backup { source, run_id, .. } => {
                 let repo = engine::open(&spec, ctx)?;
                 let info = repo.info();
@@ -238,4 +294,52 @@ impl Executor for EngineExecutor {
         let repo = engine::open(&spec(repository)?, &OpContext::default())?;
         run_snapshot(&repo, source_id, run_id)
     }
+}
+
+/// Checks that `target` is still below the restore root and creates its parent directories
+/// (never through symlinks). The target itself is created by the restore.
+pub(crate) fn prepare_target(root: &Path, target: &Path) -> Result<(), JobFailure> {
+    if !recovery::is_below(root, target) {
+        return Err(JobFailure::new(
+            category::INVALID_REQUEST,
+            "the restore target is not below the restore root",
+        ));
+    }
+    if !root.is_dir() {
+        return Err(JobFailure::new(
+            "destination",
+            format!("restore root {} is not a directory", root.display()),
+        ));
+    }
+    let rel = target.strip_prefix(root).expect("checked above");
+    if let Some(parent) = rel.parent() {
+        engine::create_dirs_nofollow(root, parent)?;
+    }
+    Ok(())
+}
+
+/// Read-only variant of [`prepare_target`] for previews: every existing directory between
+/// the restore root and the target must be a real directory (not a symlink).
+pub fn prepare_target_check(root: &Path, target: &Path) -> Result<(), EngineError> {
+    let rel = target.strip_prefix(root).map_err(|_| {
+        EngineError::new(
+            ErrorCategory::InvalidConfig,
+            "the restore target is not below the restore root",
+        )
+    })?;
+    let mut cur = root.to_path_buf();
+    for c in rel.parent().into_iter().flat_map(Path::components) {
+        cur.push(c);
+        match std::fs::symlink_metadata(&cur) {
+            Ok(m) if m.file_type().is_dir() => {}
+            Ok(_) => {
+                return Err(EngineError::new(
+                    ErrorCategory::Conflict,
+                    format!("{} is a symlink or not a directory", cur.display()),
+                ));
+            }
+            Err(_) => break,
+        }
+    }
+    Ok(())
 }

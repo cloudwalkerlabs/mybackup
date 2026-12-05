@@ -1,7 +1,7 @@
 # Configuration and running the service
 
 Decisions behind this page: [ADR 0005](adr/0005-configuration-and-api-foundation.md),
-[ADR 0006](adr/0006-scheduling-queue-and-health.md).
+[ADR 0006](adr/0006-scheduling-queue-and-health.md), [ADR 0007](adr/0007-recovery-api.md).
 
 ## Starting
 
@@ -24,6 +24,7 @@ encrypted: put a TLS reverse proxy in front for anything but loopback.
 | `--insecure` | `BACKUP_INSECURE` | `auth.mode = "insecure"` | off |
 | `--config-read-only` | `BACKUP_CONFIG_READ_ONLY` | `server.config_read_only` | off |
 | `--public-liveness` | `BACKUP_PUBLIC_LIVENESS` | `server.public_liveness` | off |
+| `--restore-root DIR` | `BACKUP_RESTORE_ROOT` | `server.restore_root` | none (restores disabled) |
 
 Precedence: command line > environment > TOML > default.
 
@@ -62,6 +63,7 @@ Rules enforced by `config validate`, reload and every API write:
 - Every destination's retention keeps at least one snapshot.
 - `keep_delete` ≥ 23h (default 48h); `maintenance_overlap` must stay `false`.
 - Scheduler limits ≥ 1 (zero is not "unlimited"); `retry_attempts` 1–10.
+- The restore root must not overlap the state directory or a local repository.
 
 ## Backups and scheduling
 
@@ -85,6 +87,45 @@ database (`/api/v1/sources/{id}/runs`, `/api/v1/operations`).
   `stop_grace_period: 40s`).
 - A repository whose identity changed, or that another configured repository also points
   at (for example through a symlink), is refused until the configuration is fixed.
+
+## Browsing, downloading and restoring
+
+Snapshots are read from the repositories themselves:
+
+```sh
+api=http://127.0.0.1:8080/api/v1; auth=(-u admin:"$PW")
+curl "${auth[@]}" $api/sources/$SOURCE/snapshots                 # per destination repository
+curl "${auth[@]}" $api/repositories/$REPO/snapshots              # all, incl. external ones
+curl "${auth[@]}" "$api/repositories/$REPO/snapshots/$SNAP/tree?path=/data/apps"
+curl "${auth[@]}" -OJ "$api/repositories/$REPO/snapshots/$SNAP/file?path=/data/apps/app.db"
+```
+
+Tree entries carry a `token`; pass it as `token=` instead of `path=` for names that are
+not valid UTF-8. Only regular files can be downloaded (symlinks are never followed).
+
+Restores need a restore root (`--restore-root`). They are written into a new directory
+below it, keeping each snapshot path's full path, and run as queued operations:
+
+```sh
+curl "${auth[@]}" -H 'X-Requested-By: cli' -H 'Content-Type: application/json' \
+  -d '{"paths": ["/data/apps/config"], "target": "incident-42"}' \
+  $api/repositories/$REPO/snapshots/$SNAP/restore/preview      # counts, conflicts, space
+curl "${auth[@]}" -H 'X-Requested-By: cli' -H 'Content-Type: application/json' \
+  -d '{"paths": ["/data/apps/config"], "target": "incident-42"}' \
+  $api/repositories/$REPO/snapshots/$SNAP/restore              # 202 + operation
+# → files in /restore/incident-42/data/apps/config/...
+```
+
+- Without `paths` the whole snapshot is restored; without `target` a new directory
+  `restore-<time>-<snapshot>` is created.
+- `"conflict": "fail"` (default) needs a missing or empty target; `"overwrite"` replaces
+  files with the same paths and keeps everything else, but refuses symlinks or entries of
+  another type in the way. Nothing is written when a check fails.
+- Devices, FIFOs and sockets are skipped. Ownership is restored only when the service
+  runs as root. A failed, cancelled or interrupted restore leaves partial output in its
+  target (the operation says so); it is never retried automatically.
+- While a check runs or waits on a repository, browsing and downloads from it answer
+  `409 repository_busy` with `Retry-After`; restores wait in the queue.
 
 ## Health and metrics
 

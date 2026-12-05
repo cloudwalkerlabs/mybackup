@@ -4,6 +4,7 @@
 [server]
 listen = "127.0.0.1:8080"
 state_dir = "/var/lib/backup-manager"
+restore_root = "/restore"       # restores are written below this directory only
 
 [auth]
 mode = "basic"                                  # or "insecure" (isolated networks only)
@@ -15,6 +16,8 @@ max_backups_per_source = 2        # destinations of one source backed up in para
 max_backups_per_repository = 2    # backups writing into one repository in parallel
 retry_attempts = 3                # attempts per destination, retries only on storage errors
 retry_delay = "1m"                # first retry delay; doubles per attempt (jitter, max 1h)
+max_restores = 1                  # concurrent restores (each may need over 1 GiB of RAM)
+max_downloads = 4                 # concurrent file downloads
 
 [[repositories]]
 id = "11111111-1111-4111-8111-111111111111"

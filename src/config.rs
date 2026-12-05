@@ -76,6 +76,9 @@ pub struct ServerSection {
     /// Serve `/health/live` without authentication.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub public_liveness: Option<bool>,
+    /// Directory restores are written into; restores are disabled without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_root: Option<PathBuf>,
 }
 
 impl ServerSection {
@@ -124,6 +127,12 @@ pub struct SchedulerSection {
     /// Delay before the first retry; doubles per attempt (with jitter), capped at 1h.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_delay: Option<String>,
+    /// Concurrent restores (each may use over 1 GiB of memory; ADR 0002).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_restores: Option<u32>,
+    /// Concurrent file downloads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_downloads: Option<u32>,
 }
 
 impl SchedulerSection {
@@ -149,11 +158,23 @@ impl ConfigFile {
 
     /// Validates sources/repositories and the sections that do not depend on the CLI.
     pub fn validate(&self, state_dir: Option<&Path>) -> Vec<Issue> {
+        self.validate_with(state_dir, None)
+    }
+
+    /// Like [`validate`](Self::validate), also checking against the effective restore root.
+    pub fn validate_with(
+        &self,
+        state_dir: Option<&Path>,
+        restore_root: Option<&Path>,
+    ) -> Vec<Issue> {
         let mut issues = Issues::default();
         domain::validate(
             &self.repositories,
             &self.sources,
-            &ValidationContext { state_dir },
+            &ValidationContext {
+                state_dir,
+                restore_root,
+            },
             &mut issues,
         );
         for (name, v) in [
@@ -166,6 +187,8 @@ impl ConfigFile {
                 "max_backups_per_repository",
                 self.scheduler.max_backups_per_repository,
             ),
+            ("max_restores", self.scheduler.max_restores),
+            ("max_downloads", self.scheduler.max_downloads),
         ] {
             if v == Some(0) {
                 issues.push(
@@ -215,6 +238,7 @@ pub struct Overrides {
     pub admin_password_file: Option<PathBuf>,
     pub config_read_only: bool,
     pub public_liveness: bool,
+    pub restore_root: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -241,6 +265,8 @@ pub struct SchedulerLimits {
     pub max_backups_per_repository: u32,
     pub retry_attempts: u32,
     pub retry_delay_secs: u64,
+    pub max_restores: u32,
+    pub max_downloads: u32,
 }
 
 pub const MAX_RETRY_ATTEMPTS: u32 = 10;
@@ -258,6 +284,8 @@ impl SchedulerLimits {
                 .and_then(|d| domain::parse_duration(d).ok())
                 .filter(|s| *s > 0)
                 .unwrap_or(60) as u64,
+            max_restores: s.max_restores.unwrap_or(1).max(1),
+            max_downloads: s.max_downloads.unwrap_or(4).max(1),
         }
     }
 }
@@ -272,6 +300,8 @@ pub struct Settings {
     pub auth: AuthSetting,
     pub config_read_only: bool,
     pub public_liveness: bool,
+    /// Restores are written below this directory; none disables restores.
+    pub restore_root: Option<PathBuf>,
 }
 
 /// Loaded configuration: effective settings plus the validated file and its revision.
@@ -333,7 +363,7 @@ pub fn load(o: &Overrides) -> Result<Loaded, ConfigError> {
     let config_path = config_path(o);
     let (file, revision) = read_file(&config_path)?;
     let settings = resolve(o, &file, config_path)?;
-    let issues = file.validate(Some(&settings.state_dir));
+    let issues = file.validate_with(Some(&settings.state_dir), settings.restore_root.as_deref());
     if !issues.is_empty() {
         return Err(ConfigError::Invalid(issues));
     }
@@ -358,6 +388,19 @@ pub fn resolve(
         .unwrap_or_else(|| DEFAULT_STATE_DIR.into());
     if let Err(m) = domain::check_abs_path(&state_dir) {
         issues.push("server.state_dir", m);
+    }
+    let restore_root = o
+        .restore_root
+        .clone()
+        .or_else(|| file.server.restore_root.clone());
+    if let Some(root) = &restore_root {
+        if let Err(m) = domain::check_abs_path(root) {
+            issues.push("server.restore_root", m);
+        } else if domain::overlaps(root, &state_dir) {
+            issues.push("server.restore_root", "overlaps the state directory");
+        } else if root.parent().is_none() {
+            issues.push("server.restore_root", "must not be the filesystem root");
+        }
     }
     let auth = if o.insecure || file.auth.mode == Some(AuthMode::Insecure) {
         AuthSetting::Insecure
@@ -394,6 +437,7 @@ pub fn resolve(
         auth,
         config_read_only: o.config_read_only || file.server.config_read_only == Some(true),
         public_liveness: o.public_liveness || file.server.public_liveness == Some(true),
+        restore_root,
     };
     if issues.0.is_empty() {
         Ok(settings)
@@ -463,6 +507,7 @@ pub struct ReloadOutcome {
 pub struct ConfigService {
     path: PathBuf,
     state_dir: PathBuf,
+    restore_root: Option<PathBuf>,
     read_only: bool,
     active: RwLock<Arc<Active>>,
     write_lock: tokio::sync::Mutex<()>,
@@ -473,6 +518,7 @@ impl ConfigService {
         Self {
             path: loaded.settings.config_path.clone(),
             state_dir: loaded.settings.state_dir.clone(),
+            restore_root: loaded.settings.restore_root.clone(),
             read_only: loaded.settings.config_read_only,
             active: RwLock::new(Arc::new(Active {
                 file: loaded.file.clone(),
@@ -484,6 +530,11 @@ impl ConfigService {
 
     pub fn current(&self) -> Arc<Active> {
         self.active.read().expect("config lock").clone()
+    }
+
+    /// Effective restore root (fixed at startup).
+    pub fn restore_root(&self) -> Option<&Path> {
+        self.restore_root.as_deref()
     }
 
     pub fn read_only(&self) -> bool {
@@ -524,6 +575,7 @@ impl ConfigService {
         }
         let path = self.path.clone();
         let state_dir = self.state_dir.clone();
+        let restore_root = self.restore_root.clone();
         let mut file = cur.file.clone();
         let cur_rev = cur.revision.clone();
         let (file, revision, out) = tokio::task::spawn_blocking(move || {
@@ -533,7 +585,7 @@ impl ConfigService {
                 return Err(ConfigError::ChangedOnDisk);
             }
             let out = change(&mut file)?;
-            let issues = file.validate(Some(&state_dir));
+            let issues = file.validate_with(Some(&state_dir), restore_root.as_deref());
             if !issues.is_empty() {
                 return Err(ConfigError::Invalid(issues));
             }
@@ -554,9 +606,10 @@ impl ConfigService {
         let _guard = self.write_lock.lock().await;
         let path = self.path.clone();
         let state_dir = self.state_dir.clone();
+        let restore_root = self.restore_root.clone();
         let (file, revision) = tokio::task::spawn_blocking(move || {
             let (file, revision) = read_file(&path)?;
-            let issues = file.validate(Some(&state_dir));
+            let issues = file.validate_with(Some(&state_dir), restore_root.as_deref());
             if !issues.is_empty() {
                 return Err(ConfigError::Invalid(issues));
             }

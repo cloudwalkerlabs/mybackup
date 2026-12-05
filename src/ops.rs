@@ -8,6 +8,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::engine::ErrorCategory;
+use crate::recovery::{ConflictMode, SnapshotPath};
 
 /// What an operation does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
@@ -19,16 +20,19 @@ pub enum OpKind {
     Init,
     /// Integrity check (serialized like maintenance).
     Check,
+    /// Restore snapshot contents into a directory below the restore root.
+    Restore,
 }
 
 impl OpKind {
-    pub const ALL: [OpKind; 3] = [OpKind::Backup, OpKind::Init, OpKind::Check];
+    pub const ALL: [OpKind; 4] = [OpKind::Backup, OpKind::Init, OpKind::Check, OpKind::Restore];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Backup => "backup",
             Self::Init => "init",
             Self::Check => "check",
+            Self::Restore => "restore",
         }
     }
 
@@ -37,7 +41,8 @@ impl OpKind {
     }
 
     /// Exclusive operations run alone on their repository: nothing else is admitted there
-    /// while they run or wait (ADR 0002: maintenance and checks are serialized).
+    /// while they run or wait (ADR 0002: maintenance and checks are serialized). Restores
+    /// are reads and run alongside backups (ADR 0002 validated backup/read concurrency).
     pub fn is_exclusive(self) -> bool {
         matches!(self, Self::Init | Self::Check)
     }
@@ -200,6 +205,7 @@ pub mod category {
     pub const CANCELLED: &str = "cancelled";
     pub const PANICKED: &str = "panicked";
     pub const INTERNAL: &str = "internal";
+    pub const INVALID_REQUEST: &str = "invalid_request";
 }
 
 pub fn engine_category(c: ErrorCategory) -> &'static str {
@@ -211,6 +217,9 @@ pub fn engine_category(c: ErrorCategory) -> &'static str {
         ErrorCategory::NotFound => "not_found",
         ErrorCategory::UnsupportedNode => "unsupported_node",
         ErrorCategory::Cancelled => category::CANCELLED,
+        ErrorCategory::UnsafeSnapshot => "unsafe_snapshot",
+        ErrorCategory::Conflict => "restore_conflict",
+        ErrorCategory::Destination => "destination",
         ErrorCategory::Backend => "backend",
         ErrorCategory::Panicked => category::PANICKED,
     }
@@ -225,6 +234,12 @@ pub fn describe(category: &str) -> &'static str {
         "not_initialized" => "no repository exists at this location yet; initialize it first",
         "not_found" => "not found",
         "backend" => "the storage backend could not be reached or failed",
+        "unsupported_node" => "this kind of entry cannot be restored or downloaded",
+        "unsafe_snapshot" => {
+            "the snapshot contains entries that cannot be restored safely; nothing was written"
+        }
+        "restore_conflict" => "the restore target holds conflicting data; nothing was written",
+        "destination" => "writing to the restore target failed; partial output may remain",
         category::CANCELLED => "cancelled",
         category::PANICKED => "internal engine error; the repository should be checked",
         category::SECRET_UNAVAILABLE => "a configured secret (password or key) is unavailable",
@@ -237,6 +252,7 @@ pub fn describe(category: &str) -> &'static str {
         category::INTEGRITY => "the integrity check found problems",
         category::CONFIG_REMOVED => "the source, destination or repository was removed or disabled",
         category::INTERRUPTED => "the service stopped while this operation was running",
+        category::INVALID_REQUEST => "the request cannot be carried out as given",
         _ => "internal error",
     }
 }
@@ -302,6 +318,36 @@ pub struct OpResult {
     /// Check: `metadata` or `full_data`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check_depth: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore: Option<RestoreResult>,
+}
+
+/// What a finished restore wrote.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+pub struct RestoreResult {
+    /// Files written (new or changed).
+    pub files_restored: u64,
+    /// Existing files that already matched (overwrite mode) and were left alone.
+    pub files_unchanged: u64,
+    pub dirs_created: u64,
+    pub symlinks: u64,
+    /// Bytes written.
+    pub bytes_restored: u64,
+    /// Devices, FIFOs and sockets in the selection; never restored.
+    pub special_skipped: u64,
+}
+
+/// Restore parameters, fixed when the restore is queued.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+pub struct RestoreParams {
+    /// Full snapshot id.
+    pub snapshot_id: String,
+    /// Restored snapshot paths (`/` for everything). Each keeps its full snapshot path
+    /// below `target`.
+    pub paths: Vec<SnapshotPath>,
+    /// Absolute directory the snapshot paths are restored into (below the restore root).
+    pub target: String,
+    pub conflict: ConflictMode,
 }
 
 /// Operation parameters.
@@ -310,6 +356,8 @@ pub struct OpParams {
     /// Check: read and verify all pack data, not only metadata.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read_data: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore: Option<RestoreParams>,
 }
 
 /// An operation as stored and returned by the API.

@@ -23,6 +23,7 @@ use crate::auth::{self, Authenticator};
 use crate::config::{AuthSetting, ConfigError, ConfigService, Loaded, ReloadOutcome, Settings};
 use crate::events::EventBus;
 use crate::metrics::Counters;
+use crate::recovery::cache::ReadCache;
 use crate::scheduler::{EngineExecutor, Executor, Scheduler};
 use crate::secret;
 use crate::store::{RevisionOrigin, Store, StoreError};
@@ -75,6 +76,7 @@ struct Inner {
     events: Arc<EventBus>,
     counters: Arc<Counters>,
     scheduler: Scheduler,
+    read_cache: Arc<ReadCache>,
     /// Flips to true when the server begins shutting down (ends event streams).
     stopping: watch::Sender<bool>,
     /// Held for the lifetime of the server; released on drop.
@@ -112,6 +114,10 @@ impl AppState {
     }
     pub fn scheduler(&self) -> &Scheduler {
         &self.0.scheduler
+    }
+    /// Indexed repository handles shared by browsing and downloads.
+    pub fn read_cache(&self) -> &ReadCache {
+        &self.0.read_cache
     }
     /// Receives `true` once shutdown starts.
     pub fn stopping(&self) -> watch::Receiver<bool> {
@@ -257,6 +263,7 @@ pub async fn build_state(
         events,
         counters,
         scheduler,
+        read_cache: Arc::new(ReadCache::default()),
         stopping: watch::channel(false).0,
         _instance_lock: lock,
     })))
@@ -403,6 +410,21 @@ pub async fn start_with_executor(
         .await
     });
     let scheduler_task = state.scheduler().start().await?;
+    // Drops repository handles nobody used for a while (they hold whole indexes).
+    let cache_state = state.clone();
+    tokio::spawn(async move {
+        let mut stopping = cache_state.stopping();
+        let mut tick = tokio::time::interval(Duration::from_secs(60));
+        loop {
+            tokio::select! {
+                _ = tick.tick() => {
+                    let s = cache_state.clone();
+                    let _ = tokio::task::spawn_blocking(move || s.read_cache().evict_idle()).await;
+                }
+                _ = async { let _ = stopping.wait_for(|s| *s).await; } => return,
+            }
+        }
+    });
     tracing::info!(%addr, config = %state.config().path().display(), "serving");
     Ok(Running {
         addr,

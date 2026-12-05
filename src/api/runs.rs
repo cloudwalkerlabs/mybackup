@@ -75,6 +75,23 @@ fn optional_body<T: serde::de::DeserializeOwned + Default>(b: &Bytes) -> Result<
         .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, "invalid_body", e.to_string()))
 }
 
+/// The optional `Idempotency-Key` header.
+pub fn idempotency_key(headers: &HeaderMap) -> Result<Option<String>, ApiError> {
+    match headers.get(IDEMPOTENCY_HEADER) {
+        None => Ok(None),
+        Some(v) => match v.to_str() {
+            Ok(k) if !k.trim().is_empty() && k.len() <= MAX_IDEMPOTENCY_KEY => {
+                Ok(Some(k.trim().to_string()))
+            }
+            _ => Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_header",
+                "Idempotency-Key must be 1-200 visible ASCII characters",
+            )),
+        },
+    }
+}
+
 #[derive(Debug, Default, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RunRequest {
@@ -118,21 +135,7 @@ pub async fn trigger(
     body: Bytes,
 ) -> Result<(StatusCode, HeaderMap, Json<RunAccepted>), ApiError> {
     let req: RunRequest = optional_body(&body)?;
-    let key = match headers.get(IDEMPOTENCY_HEADER) {
-        None => None,
-        Some(v) => match v.to_str() {
-            Ok(k) if !k.trim().is_empty() && k.len() <= MAX_IDEMPOTENCY_KEY => {
-                Some(k.trim().to_string())
-            }
-            _ => {
-                return Err(ApiError::new(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_header",
-                    "Idempotency-Key must be 1-200 visible ASCII characters",
-                ));
-            }
-        },
-    };
+    let key = idempotency_key(&headers)?;
     let accepted = st
         .scheduler()
         .enqueue_manual(id, &req.destinations, key.as_deref())
@@ -325,7 +328,7 @@ async fn queue_repository_op(
 ) -> Result<(StatusCode, HeaderMap, Json<Operation>), ApiError> {
     let (op_id, created) = st
         .scheduler()
-        .enqueue_repository_op(kind, id, params.clone())
+        .enqueue_repository_op(kind, id, params.clone(), None)
         .await?;
     if created {
         st.audit(
@@ -386,6 +389,7 @@ pub async fn check(
         OpKind::Check,
         OpParams {
             read_data: req.read_data,
+            restore: None,
         },
     )
     .await

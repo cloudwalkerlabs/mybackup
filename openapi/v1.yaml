@@ -438,6 +438,366 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /repositories/{id}/snapshots:
+    get:
+      tags:
+      - snapshots
+      summary: |-
+        All snapshots of a repository, including external ones, newest first. Read from the
+        repository (the repository is authoritative; nothing is cached in the database).
+      operationId: list
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: source_id
+        in: path
+        description: Only snapshots of this source.
+        required: true
+        schema:
+          type:
+          - string
+          - 'null'
+          format: uuid
+      - name: limit
+        in: path
+        description: Maximum number of items (1–500, default 100), newest first.
+        required: true
+        schema:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          minimum: 0
+      - name: cursor
+        in: path
+        description: '`next_cursor` of the previous page.'
+        required: true
+        schema:
+          type:
+          - string
+          - 'null'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Page_SnapshotView'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Repository busy or identity refused
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '502':
+          description: Repository unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /repositories/{id}/snapshots/{snapshot_id}:
+    get:
+      tags:
+      - snapshots
+      summary: Snapshot metadata.
+      operationId: get
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: snapshot_id
+        in: path
+        description: Full snapshot id
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SnapshotView'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '502':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /repositories/{id}/snapshots/{snapshot_id}/file:
+    get:
+      tags:
+      - snapshots
+      summary: |-
+        Download a regular file from a snapshot. Streams in bounded chunks with backpressure
+        (no buffering of the whole file); symlinks are not followed. If reading fails after the
+        headers were sent, the connection is closed before `Content-Length` bytes: the download is
+        incomplete and never looks successful.
+      operationId: file
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: snapshot_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: path
+        in: path
+        description: Path inside the snapshot (UTF-8), e.g. `/data/apps`. Default `/`.
+        required: true
+        schema:
+          type:
+          - string
+          - 'null'
+      - name: token
+        in: path
+        description: Lossless path token from a tree entry (use for names that are not UTF-8).
+        required: true
+        schema:
+          type:
+          - string
+          - 'null'
+      responses:
+        '200':
+          description: File content
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+            Content-Length:
+              schema:
+                type: integer
+                format: int64
+                minimum: 0
+          content:
+            application/octet-stream: {}
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Not a regular file
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: Too many downloads
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /repositories/{id}/snapshots/{snapshot_id}/restore:
+    post:
+      tags:
+      - snapshots
+      summary: |-
+        Queue a restore into a directory below the restore root. The snapshot, paths and
+        conflicts are validated again when it runs; nothing is written if that fails. A restore
+        that fails, is cancelled or is interrupted part-way leaves partial output in the target
+        (reported in the operation); it is never retried automatically.
+      operationId: restore
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: snapshot_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: Idempotency-Key
+        in: header
+        description: Repeats return the same operation
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RestoreRequest'
+        required: true
+      responses:
+        '202':
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Operation'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Restores disabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /repositories/{id}/snapshots/{snapshot_id}/restore/preview:
+    post:
+      tags:
+      - snapshots
+      summary: |-
+        Check a restore without writing: unsafe snapshot entries, conflicts with what the target
+        already holds (existing files, symlinks in the way, type mismatches) and free space.
+      operationId: restore_preview
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: snapshot_id
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RestoreRequest'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestorePreview'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Restores disabled or repository busy
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /repositories/{id}/snapshots/{snapshot_id}/tree:
+    get:
+      tags:
+      - snapshots
+      summary: |-
+        Immediate children of a directory in a snapshot, paginated. Paths address the snapshot
+        only; the host filesystem is never touched.
+      operationId: tree
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: snapshot_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: path
+        in: path
+        description: Path inside the snapshot (UTF-8), e.g. `/data/apps`. Default `/`.
+        required: true
+        schema:
+          type:
+          - string
+          - 'null'
+      - name: token
+        in: path
+        description: Lossless path token from a tree entry (use for names that are not UTF-8).
+        required: true
+        schema:
+          type:
+          - string
+          - 'null'
+      - name: limit
+        in: path
+        description: Maximum entries (1–1000, default 200).
+        required: true
+        schema:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          minimum: 0
+      - name: cursor
+        in: path
+        description: '`next_cursor` of the previous page.'
+        required: true
+        schema:
+          type:
+          - string
+          - 'null'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TreeListing'
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Not a directory
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /repositories/{id}/test:
     post:
       tags:
@@ -972,6 +1332,51 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Problem'
+  /sources/{id}/snapshots:
+    get:
+      tags:
+      - snapshots
+      summary: |-
+        Snapshots of a source, grouped by destination repository. A repository that cannot be
+        read reports an error without hiding the others.
+      operationId: list_for_source
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: repository_id
+        in: path
+        description: Only this destination repository.
+        required: true
+        schema:
+          type:
+          - string
+          - 'null'
+          format: uuid
+      - name: limit
+        in: path
+        description: Newest snapshots per repository (1–500, default 50).
+        required: true
+        schema:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          minimum: 0
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SourceSnapshots'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
 components:
   schemas:
     AuditEvent:
@@ -1020,6 +1425,12 @@ components:
           type: boolean
           description: Also read and verify all pack data (slow, downloads the whole repository).
       additionalProperties: false
+    ConflictMode:
+      type: string
+      description: How a restore treats existing data in its target.
+      enum:
+      - fail
+      - overwrite
     CredentialStatus:
       type: object
       description: Whether each secret reference currently resolves. Values are never returned.
@@ -1134,6 +1545,13 @@ components:
       - created
       - coalesced
       - idempotent
+    EntryType:
+      type: string
+      enum:
+      - file
+      - dir
+      - symlink
+      - other
     Health:
       type: object
       description: Global protection status. Separate from daemon readiness (`/health/ready`).
@@ -1469,6 +1887,7 @@ components:
       - backup
       - init
       - check
+      - restore
     OpParams:
       type: object
       description: Operation parameters.
@@ -1476,6 +1895,10 @@ components:
         read_data:
           type: boolean
           description: 'Check: read and verify all pack data, not only metadata.'
+        restore:
+          oneOf:
+          - $ref: '#/components/schemas/RestoreParams'
+          - type: 'null'
     OpResult:
       type: object
       description: Result details of a finished operation. Fields depend on the kind.
@@ -1535,6 +1958,10 @@ components:
           - string
           - 'null'
           description: 'Init/check/backup: the repository identity that was opened (full hex).'
+        restore:
+          oneOf:
+          - $ref: '#/components/schemas/RestoreResult'
+          - type: 'null'
     OpState:
       type: string
       description: Operation state (PLAN.md §6).
@@ -1799,6 +2226,78 @@ components:
           - string
           - 'null'
           description: Pass as `cursor` to get the next (older) page; absent on the last page.
+    Page_SnapshotView:
+      type: object
+      description: A page of a long list, newest first.
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required:
+            - id
+            - repository_id
+            - time
+            - hostname
+            - paths
+            - tags
+            - managed
+            - incomplete
+            properties:
+              hostname:
+                type: string
+              id:
+                type: string
+                description: Full snapshot id (64 hex characters). Only meaningful within its repository.
+              incomplete:
+                type: boolean
+                description: 'Source items could not be read while backing up: the snapshot is incomplete.'
+              item_errors:
+                type:
+                - integer
+                - 'null'
+                format: int64
+                minimum: 0
+              managed:
+                type: boolean
+                description: |-
+                  The tagged source is configured here. External and orphaned snapshots are browsable
+                  and restorable but never pruned automatically.
+              paths:
+                type: array
+                items:
+                  type: string
+              repository_id:
+                type: string
+                format: uuid
+              run_id:
+                type:
+                - string
+                - 'null'
+                format: uuid
+              source_id:
+                type:
+                - string
+                - 'null'
+                format: uuid
+                description: Source that made the snapshot (reserved source tag); absent for external snapshots.
+              summary:
+                oneOf:
+                - $ref: '#/components/schemas/SnapshotTotals'
+                - type: 'null'
+              tags:
+                type: array
+                items:
+                  type: string
+              time:
+                type: string
+        next_cursor:
+          type:
+          - string
+          - 'null'
+          description: Pass as `cursor` to get the next (older) page; absent on the last page.
     Problem:
       type: object
       description: Problem details (RFC 9457). `code` is stable; `title`/`detail` are for humans.
@@ -2028,6 +2527,30 @@ components:
           - $ref: '#/components/schemas/SecretRef'
           - type: 'null'
       additionalProperties: false
+    RepositorySnapshots:
+      type: object
+      required:
+      - repository_id
+      - snapshots
+      - total
+      properties:
+        error:
+          oneOf:
+          - $ref: '#/components/schemas/Problem'
+            description: The repository could not be read; other repositories are still listed.
+          - type: 'null'
+        repository_id:
+          type: string
+          format: uuid
+        snapshots:
+          type: array
+          items:
+            $ref: '#/components/schemas/SnapshotView'
+          description: Newest first.
+        total:
+          type: integer
+          description: Snapshots of this source in the repository (`snapshots` may be truncated).
+          minimum: 0
     RepositoryView:
       allOf:
       - $ref: '#/components/schemas/Repository'
@@ -2048,6 +2571,183 @@ components:
               type: string
               format: uuid
             description: Sources with a destination in this repository.
+    RestoreParams:
+      type: object
+      description: Restore parameters, fixed when the restore is queued.
+      required:
+      - snapshot_id
+      - paths
+      - target
+      - conflict
+      properties:
+        conflict:
+          $ref: '#/components/schemas/ConflictMode'
+        paths:
+          type: array
+          items:
+            $ref: '#/components/schemas/SnapshotPath'
+          description: |-
+            Restored snapshot paths (`/` for everything). Each keeps its full snapshot path
+            below `target`.
+        snapshot_id:
+          type: string
+          description: Full snapshot id.
+        target:
+          type: string
+          description: Absolute directory the snapshot paths are restored into (below the restore root).
+    RestorePreview:
+      type: object
+      required:
+      - snapshot_id
+      - paths
+      - target
+      - target_relative
+      - conflict
+      - files
+      - dirs
+      - symlinks
+      - special_skipped
+      - bytes
+      - target_exists
+      - target_nonempty
+      - existing
+      - symlink_conflicts
+      - type_conflicts
+      - can_restore
+      - problems
+      properties:
+        bytes:
+          type: integer
+          format: int64
+          description: Bytes to write at most.
+          minimum: 0
+        can_restore:
+          type: boolean
+          description: Whether `POST .../restore` with the same request would be accepted to run.
+        conflict:
+          $ref: '#/components/schemas/ConflictMode'
+        dirs:
+          type: integer
+          format: int64
+          minimum: 0
+        existing:
+          type: integer
+          format: int64
+          description: Entries already present at their restore path (overwritten if they differ).
+          minimum: 0
+        files:
+          type: integer
+          format: int64
+          minimum: 0
+        free_bytes:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          description: Free space on the target's filesystem.
+          minimum: 0
+        paths:
+          type: array
+          items:
+            $ref: '#/components/schemas/SnapshotPath'
+        problems:
+          type: array
+          items:
+            type: string
+          description: Reasons it cannot (conflicts, space).
+        snapshot_id:
+          type: string
+        special_skipped:
+          type: integer
+          format: int64
+          description: 'Devices, FIFOs and sockets: skipped.'
+          minimum: 0
+        symlink_conflicts:
+          type: integer
+          format: int64
+          minimum: 0
+        symlinks:
+          type: integer
+          format: int64
+          minimum: 0
+        target:
+          type: string
+          description: Absolute target directory.
+        target_exists:
+          type: boolean
+        target_nonempty:
+          type: boolean
+        target_relative:
+          type: string
+          description: |-
+            Target relative to the restore root: send it as `target` to restore into exactly
+            this directory.
+        type_conflicts:
+          type: integer
+          format: int64
+          minimum: 0
+    RestoreRequest:
+      type: object
+      properties:
+        conflict:
+          $ref: '#/components/schemas/ConflictMode'
+        paths:
+          type: array
+          items:
+            type: string
+          description: 'Snapshot paths to restore (UTF-8). Default: the whole snapshot (`/`).'
+        target:
+          type:
+          - string
+          - 'null'
+          description: |-
+            Directory below the restore root, e.g. `incident-42/app`. Default: a new directory
+            named after the time and snapshot. Each snapshot path keeps its full path below it.
+        tokens:
+          type: array
+          items:
+            type: string
+          description: Snapshot paths as lossless tokens from tree entries (for names that are not UTF-8).
+      additionalProperties: false
+    RestoreResult:
+      type: object
+      description: What a finished restore wrote.
+      required:
+      - files_restored
+      - files_unchanged
+      - dirs_created
+      - symlinks
+      - bytes_restored
+      - special_skipped
+      properties:
+        bytes_restored:
+          type: integer
+          format: int64
+          description: Bytes written.
+          minimum: 0
+        dirs_created:
+          type: integer
+          format: int64
+          minimum: 0
+        files_restored:
+          type: integer
+          format: int64
+          description: Files written (new or changed).
+          minimum: 0
+        files_unchanged:
+          type: integer
+          format: int64
+          description: Existing files that already matched (overwrite mode) and were left alone.
+          minimum: 0
+        special_skipped:
+          type: integer
+          format: int64
+          description: Devices, FIFOs and sockets in the selection; never restored.
+          minimum: 0
+        symlinks:
+          type: integer
+          format: int64
+          minimum: 0
     Retention:
       type: object
       description: Retention per destination. At least one rule must keep a snapshot (delete-all is rejected).
@@ -2227,6 +2927,109 @@ components:
       - missing
       - unreadable
       - empty
+    SnapshotPath:
+      type: object
+      description: |-
+        A path inside a snapshot. `token` is lossless (also for names that are not UTF-8);
+        `path` is for display and is exact only when `utf8` is true.
+      required:
+      - path
+      - token
+      properties:
+        path:
+          type: string
+          description: Absolute path inside the snapshot, invalid UTF-8 replaced by U+FFFD.
+        token:
+          type: string
+          description: 'Opaque lossless path token: pass it back as `token` to address this entry.'
+        utf8:
+          type: boolean
+          description: '`path` is exact (the raw path is valid UTF-8).'
+    SnapshotTotals:
+      type: object
+      required:
+      - files
+      - dirs
+      - bytes
+      - backup_start
+      - backup_end
+      properties:
+        backup_end:
+          type: string
+        backup_start:
+          type: string
+        bytes:
+          type: integer
+          format: int64
+          description: Logical bytes of the files in the snapshot.
+          minimum: 0
+        dirs:
+          type: integer
+          format: int64
+          minimum: 0
+        files:
+          type: integer
+          format: int64
+          minimum: 0
+    SnapshotView:
+      type: object
+      required:
+      - id
+      - repository_id
+      - time
+      - hostname
+      - paths
+      - tags
+      - managed
+      - incomplete
+      properties:
+        hostname:
+          type: string
+        id:
+          type: string
+          description: Full snapshot id (64 hex characters). Only meaningful within its repository.
+        incomplete:
+          type: boolean
+          description: 'Source items could not be read while backing up: the snapshot is incomplete.'
+        item_errors:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          minimum: 0
+        managed:
+          type: boolean
+          description: |-
+            The tagged source is configured here. External and orphaned snapshots are browsable
+            and restorable but never pruned automatically.
+        paths:
+          type: array
+          items:
+            type: string
+        repository_id:
+          type: string
+          format: uuid
+        run_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        source_id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+          description: Source that made the snapshot (reserved source tag); absent for external snapshots.
+        summary:
+          oneOf:
+          - $ref: '#/components/schemas/SnapshotTotals'
+          - type: 'null'
+        tags:
+          type: array
+          items:
+            type: string
+        time:
+          type: string
     Source:
       type: object
       required:
@@ -2339,6 +3142,20 @@ components:
           - string
           - 'null'
       additionalProperties: false
+    SourceSnapshots:
+      type: object
+      required:
+      - source_id
+      - repositories
+      properties:
+        repositories:
+          type: array
+          items:
+            $ref: '#/components/schemas/RepositorySnapshots'
+          description: One entry per destination repository. Snapshot ids differ between repositories.
+        source_id:
+          type: string
+          format: uuid
     Status:
       type: string
       enum:
@@ -2394,6 +3211,65 @@ components:
           type:
           - string
           - 'null'
+    TreeEntry:
+      allOf:
+      - $ref: '#/components/schemas/SnapshotPath'
+      - type: object
+        required:
+        - name
+        - type
+        - size
+        - has_children
+        properties:
+          has_children:
+            type: boolean
+            description: A directory with a listable subtree.
+          link_target:
+            type:
+            - string
+            - 'null'
+            description: Symlink target as stored (never followed).
+          mode:
+            type:
+            - integer
+            - 'null'
+            format: int32
+            description: Unix permission bits including setuid/setgid/sticky (`0o7777`), as a number.
+            minimum: 0
+          mtime:
+            type:
+            - string
+            - 'null'
+          name:
+            type: string
+            description: File name for display (invalid UTF-8 replaced by U+FFFD; escape before rendering).
+          size:
+            type: integer
+            format: int64
+            minimum: 0
+          type:
+            $ref: '#/components/schemas/EntryType'
+    TreeListing:
+      type: object
+      required:
+      - snapshot_id
+      - directory
+      - entries
+      properties:
+        directory:
+          $ref: '#/components/schemas/SnapshotPath'
+        entries:
+          type: array
+          items:
+            $ref: '#/components/schemas/TreeEntry'
+          description: Sorted by raw name bytes.
+        next_cursor:
+          type:
+          - string
+          - 'null'
+          description: Pass as `cursor` for the next page; absent on the last page.
+        snapshot_id:
+          type: string
     Trigger:
       type: string
       enum:
@@ -2414,6 +3290,8 @@ tags:
   description: 'Backup runs: one source fanned out to its destinations'
 - name: operations
   description: Queued, running and finished operations; events
+- name: snapshots
+  description: 'Snapshots: browse, download files, restore'
 - name: health
   description: Protection and repository health
 - name: system

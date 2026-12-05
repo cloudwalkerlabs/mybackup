@@ -21,7 +21,10 @@ use jiff::Timestamp;
 use tokio::sync::{Mutex, Notify};
 use uuid::Uuid;
 
-pub use exec::{EngineExecutor, Executor, Job, JobFailure, JobInput, JobOutcome};
+pub use exec::{
+    EngineExecutor, Executor, Job, JobFailure, JobInput, JobOutcome, check_identity,
+    prepare_target_check,
+};
 
 use crate::config::{ConfigService, SchedulerLimits};
 use crate::domain;
@@ -38,6 +41,8 @@ const PROGRESS_EVENT_EVERY: Duration = Duration::from_secs(1);
 /// Progress/heartbeat persisted at most this often per operation.
 const PROGRESS_PERSIST_EVERY: Duration = Duration::from_secs(5);
 const MAX_RETRY_DELAY_SECS: u64 = 3600;
+/// Concurrent snapshot browsing requests (listing, trees, restore previews).
+pub const BROWSE_SLOTS: usize = 4;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SchedulerError {
@@ -67,7 +72,60 @@ struct Worker {
     for_shutdown: bool,
 }
 
+/// Repository reads served outside the queue (browsing, downloads). Exclusive operations
+/// wait for them; new ones are refused while an exclusive operation runs or waits.
+#[derive(Default)]
+struct Reads {
+    by_repo: HashMap<Uuid, usize>,
+    browse: usize,
+    downloads: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadKind {
+    Browse,
+    Download,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadRefused {
+    /// An exclusive operation (check, init, later maintenance) runs or waits on the repository.
+    Busy,
+    /// The concurrency limit for this kind of read is reached.
+    TooMany,
+    ShuttingDown,
+}
+
+/// A repository read reservation. Released on drop, i.e. only when the thread that holds it
+/// is done with the repository (PLAN.md §7: keep the read reservation until the stream ends).
+pub struct ReadLease {
+    inner: Arc<Inner>,
+    repository_id: Uuid,
+    kind: ReadKind,
+}
+
+impl Drop for ReadLease {
+    fn drop(&mut self) {
+        {
+            let mut r = self.inner.reads.lock().expect("reads lock");
+            if let Some(n) = r.by_repo.get_mut(&self.repository_id) {
+                *n -= 1;
+                if *n == 0 {
+                    r.by_repo.remove(&self.repository_id);
+                }
+            }
+            match self.kind {
+                ReadKind::Browse => r.browse -= 1,
+                ReadKind::Download => r.downloads -= 1,
+            }
+        }
+        // A check may have been waiting for this read.
+        self.inner.wake.notify_one();
+    }
+}
+
 struct Inner {
+    reads: std::sync::Mutex<Reads>,
     store: Store,
     config: Arc<ConfigService>,
     events: Arc<EventBus>,
@@ -122,6 +180,7 @@ impl Scheduler {
         executor: Arc<dyn Executor>,
     ) -> Self {
         Self(Arc::new(Inner {
+            reads: std::sync::Mutex::new(Reads::default()),
             store,
             config,
             events,
@@ -372,6 +431,7 @@ impl Scheduler {
         kind: OpKind,
         repository_id: Uuid,
         params: OpParams,
+        idempotency_key: Option<String>,
     ) -> Result<(Uuid, bool), SchedulerError> {
         if self.is_stopping() {
             return Err(SchedulerError::ShuttingDown);
@@ -389,7 +449,8 @@ impl Scheduler {
         }
         let max_attempts = match kind {
             // Init is not retried: a partly written repository needs a human decision.
-            OpKind::Init => 1,
+            // Neither is a restore: a retry would meet the partial output of the first try.
+            OpKind::Init | OpKind::Restore => 1,
             _ => self.limits().retry_attempts,
         };
         let (id, created) = self
@@ -400,6 +461,7 @@ impl Scheduler {
                 repository_id,
                 params,
                 max_attempts,
+                idempotency_key,
             })
             .await?;
         if created {
@@ -408,6 +470,68 @@ impl Scheduler {
         }
         self.0.wake.notify_one();
         Ok((id, created))
+    }
+
+    /// Reserves a read of `repository_id` for browsing or a download. Refused while an
+    /// exclusive operation runs or waits there, so reads cannot starve it.
+    pub async fn acquire_read(
+        &self,
+        repository_id: Uuid,
+        kind: ReadKind,
+    ) -> Result<ReadLease, ReadRefused> {
+        if self.is_stopping() {
+            return Err(ReadRefused::ShuttingDown);
+        }
+        // Same lock as admission: no exclusive operation can start between check and insert.
+        let workers = self.0.workers.lock().await;
+        if workers
+            .values()
+            .any(|w| w.repository_id == repository_id && w.kind.is_exclusive())
+        {
+            return Err(ReadRefused::Busy);
+        }
+        match self
+            .0
+            .store
+            .exclusive_waiting(repository_id, &store::now())
+            .await
+        {
+            Ok(false) => {}
+            Ok(true) => return Err(ReadRefused::Busy),
+            Err(e) => {
+                tracing::error!(error = %e, "checking for waiting operations failed");
+                return Err(ReadRefused::Busy);
+            }
+        }
+        let limits = self.limits();
+        let mut r = self.0.reads.lock().expect("reads lock");
+        match kind {
+            ReadKind::Browse if r.browse >= BROWSE_SLOTS => return Err(ReadRefused::TooMany),
+            ReadKind::Download if r.downloads >= limits.max_downloads as usize => {
+                return Err(ReadRefused::TooMany);
+            }
+            ReadKind::Browse => r.browse += 1,
+            ReadKind::Download => r.downloads += 1,
+        }
+        *r.by_repo.entry(repository_id).or_default() += 1;
+        drop(r);
+        drop(workers);
+        Ok(ReadLease {
+            inner: self.0.clone(),
+            repository_id,
+            kind,
+        })
+    }
+
+    fn reads_on(&self, repository_id: Uuid) -> usize {
+        self.0
+            .reads
+            .lock()
+            .expect("reads lock")
+            .by_repo
+            .get(&repository_id)
+            .copied()
+            .unwrap_or(0)
     }
 
     /// Requests cancellation of an operation; see [`Store::request_cancel`].
@@ -463,8 +587,20 @@ impl Scheduler {
             let repo = op.repository_id;
             let on_repo = || workers.values().filter(move |w| w.repository_id == repo);
             if op.kind.is_exclusive() {
-                if on_repo().next().is_some() || reserved.contains(&repo) {
+                if on_repo().next().is_some() || reserved.contains(&repo) || self.reads_on(repo) > 0
+                {
                     reserved.insert(repo);
+                    continue;
+                }
+            } else if op.kind == OpKind::Restore {
+                if reserved.contains(&repo)
+                    || on_repo().any(|w| w.kind.is_exclusive())
+                    || workers
+                        .values()
+                        .filter(|w| w.kind == OpKind::Restore)
+                        .count()
+                        >= limits.max_restores as usize
+                {
                     continue;
                 }
             } else {
@@ -485,7 +621,7 @@ impl Scheduler {
                     continue;
                 }
             }
-            let job = match resolve_job(&cur.file, &op) {
+            let job = match resolve_job(&cur.file, self.0.config.restore_root(), &op) {
                 Ok(job) => job,
                 Err(()) => {
                     tracing::info!(operation = %op.id, "configuration removed; not running");
@@ -506,24 +642,12 @@ impl Scheduler {
             if !self.0.store.claim_op(op.id, &cur.revision).await? {
                 continue; // cancelled meanwhile
             }
-            let location = domain::location_key(job.repository()).unwrap_or_default();
+            let (known_identity, other_identities) =
+                identity_context(&identities, &cur.file, job.repository());
             let input = JobInput {
                 attempt: op.attempt + 1,
-                known_identity: identities
-                    .iter()
-                    .find(|i| i.repository_id == repo.to_string() && i.location_key == location)
-                    .map(|i| i.engine_repository_id.clone()),
-                other_identities: identities
-                    .iter()
-                    .filter(|i| i.repository_id != repo.to_string())
-                    .filter_map(|i| {
-                        Some((
-                            i.engine_repository_id.clone(),
-                            i.repository_id.parse().ok()?,
-                        ))
-                    })
-                    .filter(|(_, id)| cur.file.repositories.iter().any(|r| r.id == *id))
-                    .collect(),
+                known_identity,
+                other_identities,
                 job,
             };
             let ctx = OpContext::default();
@@ -650,6 +774,19 @@ impl Scheduler {
                 result: Some(out.result.clone()),
                 retry_at: None,
             },
+            // A restore stopped part-way left partial output: report it, never re-run it.
+            Err(f) if f.category == category::CANCELLED && for_shutdown && op.kind == OpKind::Restore => {
+                Finish {
+                    state: OpState::Interrupted,
+                    error: Some(OpError::new(
+                        category::INTERRUPTED,
+                        Some("the service stopped during the restore; the target may hold partial output".into()),
+                    )),
+                    snapshot_id: None,
+                    result: None,
+                    retry_at: None,
+                }
+            }
             Err(f) if f.category == category::CANCELLED && for_shutdown && !cancel_requested => {
                 Finish {
                     state: OpState::Queued,
@@ -739,8 +876,15 @@ impl Scheduler {
                 | category::CONFIG_REMOVED
                 | category::PANICKED
                 | category::INTERNAL => return,
-                // The repository opened fine; the finding is about its contents.
-                category::INTEGRITY => None,
+                // The repository opened fine; the finding is about its contents or about
+                // the restore target.
+                category::INTEGRITY
+                | category::INVALID_REQUEST
+                | "unsafe_snapshot"
+                | "restore_conflict"
+                | "destination"
+                | "not_found"
+                | "unsupported_node" => None,
                 c => Some(c),
             },
         };
@@ -847,9 +991,40 @@ impl Scheduler {
     }
 }
 
+/// The identity recorded for `repo` at its current location, and the identities of the other
+/// configured repositories (engine id, repository id).
+pub fn identity_context(
+    identities: &[RepositoryIdentity],
+    file: &crate::config::ConfigFile,
+    repo: &domain::Repository,
+) -> (Option<String>, Vec<(String, Uuid)>) {
+    let location = domain::location_key(repo).unwrap_or_default();
+    let id = repo.id.to_string();
+    let known = identities
+        .iter()
+        .find(|i| i.repository_id == id && i.location_key == location)
+        .map(|i| i.engine_repository_id.clone());
+    let others = identities
+        .iter()
+        .filter(|i| i.repository_id != id)
+        .filter_map(|i| {
+            Some((
+                i.engine_repository_id.clone(),
+                i.repository_id.parse().ok()?,
+            ))
+        })
+        .filter(|(_, other)| file.repositories.iter().any(|r| r.id == *other))
+        .collect();
+    (known, others)
+}
+
 /// The job for an operation under the current configuration; `Err` if what it refers to
 /// was removed or disabled.
-fn resolve_job(file: &crate::config::ConfigFile, op: &Operation) -> Result<Job, ()> {
+fn resolve_job(
+    file: &crate::config::ConfigFile,
+    restore_root: Option<&std::path::Path>,
+    op: &Operation,
+) -> Result<Job, ()> {
     let repository = file
         .repositories
         .iter()
@@ -858,6 +1033,11 @@ fn resolve_job(file: &crate::config::ConfigFile, op: &Operation) -> Result<Job, 
         .clone();
     Ok(match op.kind {
         OpKind::Init => Job::Init { repository },
+        OpKind::Restore => Job::Restore {
+            repository,
+            params: op.params.restore.clone().ok_or(())?,
+            root: restore_root.ok_or(())?.to_path_buf(),
+        },
         OpKind::Check => Job::Check {
             repository,
             read_data: op.params.read_data,

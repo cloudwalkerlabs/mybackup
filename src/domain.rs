@@ -213,6 +213,8 @@ impl Issues {
 /// Context needed for checks that involve host settings.
 pub struct ValidationContext<'a> {
     pub state_dir: Option<&'a Path>,
+    /// Directory restores are written into (none: restores disabled).
+    pub restore_root: Option<&'a Path>,
 }
 
 /// Validates the full set of sources and repositories.
@@ -295,6 +297,12 @@ pub fn validate(
             && overlaps(Path::new(&r.location), dir)
         {
             issues.push(format!("{at}.location"), "overlaps the state directory");
+        }
+        if let Some(dir) = ctx.restore_root
+            && r.backend == BackendKind::Local
+            && overlaps(Path::new(&r.location), dir)
+        {
+            issues.push(format!("{at}.location"), "overlaps the restore root");
         }
     }
 
@@ -566,6 +574,7 @@ mod tests {
             sources,
             &ValidationContext {
                 state_dir: Some(Path::new("/var/lib/bm")),
+                restore_root: None,
             },
             &mut out,
         );

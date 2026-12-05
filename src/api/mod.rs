@@ -4,6 +4,7 @@ pub mod error;
 mod health;
 mod repositories;
 mod runs;
+mod snapshots;
 mod sources;
 mod system;
 
@@ -70,6 +71,28 @@ pub fn router() -> Router<AppState> {
         .route("/operations/{id}", get(runs::get_operation))
         .route("/operations/{id}/cancel", post(runs::cancel_operation))
         .route("/events", get(runs::events))
+        .route("/sources/{id}/snapshots", get(snapshots::list_for_source))
+        .route("/repositories/{id}/snapshots", get(snapshots::list))
+        .route(
+            "/repositories/{id}/snapshots/{snapshot_id}",
+            get(snapshots::get),
+        )
+        .route(
+            "/repositories/{id}/snapshots/{snapshot_id}/tree",
+            get(snapshots::tree),
+        )
+        .route(
+            "/repositories/{id}/snapshots/{snapshot_id}/file",
+            get(snapshots::file),
+        )
+        .route(
+            "/repositories/{id}/snapshots/{snapshot_id}/restore/preview",
+            post(snapshots::restore_preview),
+        )
+        .route(
+            "/repositories/{id}/snapshots/{snapshot_id}/restore",
+            post(snapshots::restore),
+        )
         .route("/health", get(health::global))
 }
 
@@ -235,6 +258,13 @@ impl Modify for BasicAuth {
         runs::get_operation,
         runs::cancel_operation,
         runs::events,
+        snapshots::list_for_source,
+        snapshots::list,
+        snapshots::get,
+        snapshots::tree,
+        snapshots::file,
+        snapshots::restore_preview,
+        snapshots::restore,
         health::global,
         health::source,
         health::destination,
@@ -245,6 +275,7 @@ impl Modify for BasicAuth {
         (name = "repositories", description = "Backup repositories (storage)"),
         (name = "runs", description = "Backup runs: one source fanned out to its destinations"),
         (name = "operations", description = "Queued, running and finished operations; events"),
+        (name = "snapshots", description = "Snapshots: browse, download files, restore"),
         (name = "health", description = "Protection and repository health"),
         (name = "system", description = "Server information and configuration"),
     )
