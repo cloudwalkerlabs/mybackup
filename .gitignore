@@ -3,3 +3,4 @@
 /frontend/dist
 *.swp
 .env
+/dist
