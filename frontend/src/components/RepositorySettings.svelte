@@ -25,6 +25,9 @@
   let changeS3 = $state(false);
   let accessKeyId = $state(r.s3?.access_key_id ?? '');
   let s3Secret = $state<SecretInput>({ value: '' });
+  let restMode = $state<'keep' | 'change' | 'remove'>('keep');
+  let restUsername = $state(r.rest?.username ?? '');
+  let restPassword = $state<SecretInput>({ value: '' });
   let error = $state<ReturnType<typeof toApiError> | null>(null);
   let saved = $state(false);
 
@@ -48,6 +51,12 @@
     if (changeS3 && r.s3) {
       body.s3_access_key_id = accessKeyId.trim();
       body.s3_secret_access_key = s3Secret;
+    }
+    if (restMode === 'change') {
+      body.rest_username = restUsername.trim();
+      body.rest_password = restPassword;
+    } else if (restMode === 'remove') {
+      body.remove_rest_auth = true;
     }
     try {
       await patch(`/repositories/${r.id}`, body, { ifMatch });
@@ -134,6 +143,45 @@
             label="Secret access key"
             bind:value={s3Secret}
             error={err('s3_secret_access_key') ?? err('s3.secret_access_key')}
+          />
+        {/if}
+      {/if}
+      {#if r.backend === 'rest'}
+        <div class="row" role="radiogroup" aria-label="REST server sign-in">
+          <label class="check"
+            ><input type="radio" bind:group={restMode} value="keep" /> Keep the server sign-in</label
+          >
+          <label class="check"
+            ><input type="radio" bind:group={restMode} value="change" />
+            {r.rest
+              ? 'Change the server username and password'
+              : 'Add a server username and password'}</label
+          >
+          {#if r.rest}
+            <label class="check"
+              ><input type="radio" bind:group={restMode} value="remove" /> The server no longer requires
+              a sign-in</label
+            >
+          {/if}
+        </div>
+        {#if restMode === 'change'}
+          <div class="field">
+            <label for="rs-ruser">Username</label>
+            <input
+              id="rs-ruser"
+              bind:value={restUsername}
+              autocomplete="off"
+              aria-invalid={!!(err('rest_username') ?? err('rest.username'))}
+            />
+            {#if err('rest_username') ?? err('rest.username')}<span class="error"
+                >{err('rest_username') ?? err('rest.username')}</span
+              >{/if}
+          </div>
+          <SecretField
+            id="rs-rpw"
+            label="Server password"
+            bind:value={restPassword}
+            error={err('rest_password') ?? err('rest.password') ?? err('rest')}
           />
         {/if}
       {/if}

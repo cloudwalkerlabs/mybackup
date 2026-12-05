@@ -4,7 +4,7 @@
   import Loading from '../components/Loading.svelte';
   import Time from '../components/Time.svelte';
   import { app } from '../lib/app.svelte';
-  import { REPO_STATUS } from '../lib/status';
+  import { BACKEND_LABEL, REPO_STATUS } from '../lib/status';
 
   $effect(() => {
     void app.repositories.reload();
@@ -28,7 +28,7 @@
 {:else if app.repositories.data.length === 0}
   <div class="card empty">
     <h2>No repositories yet</h2>
-    <p>Add a local directory or S3-compatible bucket to keep backups in.</p>
+    <p>Add a local directory, S3-compatible bucket or Restic REST server to keep backups in.</p>
     {#if !app.readOnly}<a class="button primary" href="/repositories/new">Add repository</a>{/if}
   </div>
 {:else}
@@ -58,7 +58,7 @@
               {/if}
             </td>
             <td data-label="Storage">
-              <span class="small">{r.backend === 's3' ? 'S3' : 'Local'}</span>
+              <span class="small">{BACKEND_LABEL[r.backend].short}</span>
               <div class="mono small muted">{r.location}</div>
             </td>
             <td data-label="Used by">
