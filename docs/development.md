@@ -54,15 +54,36 @@ Binaries land in `target/cross/<target>/<target>/release/`. To build the smoke i
 binaries to `dist/<amd64|arm64>/backup-manager` and run
 `podman build --platform linux/amd64 -t backup-manager:dev .`.
 
-## Spike CLI (M0, temporary)
+### OpenAPI
+
+`openapi/v1.yaml` is generated from the handlers; `cargo test` fails when it is stale.
+
+```sh
+UPDATE_OPENAPI=1 cargo test --test api openapi
+```
+
+## Running locally
+
+```sh
+mkdir -p /tmp/bm && echo dev-password > /tmp/bm/admin
+cargo run -- --state-dir /tmp/bm/state --admin-password-file /tmp/bm/admin
+curl -u admin:dev-password http://127.0.0.1:8080/api/v1/info
+```
+
+See [configuration.md](configuration.md) for options and the config file.
+
+## Engine tools (hidden `engine` subcommand)
+
+The M0 spike commands remain available for smoke tests and Restic compatibility; they are
+not a product interface.
 
 ```sh
 export BACKUP_REPOSITORY=/path/to/repo BACKUP_PASSWORD_FILE=/path/to/pw
-backup-manager init
-backup-manager backup --source-id <id> [--exclude <glob>] <paths>...
-backup-manager snapshots | ls <snap> <path> | cat <snap> <path> | restore <snap> <path> <dest>
-backup-manager check [--read-data]
-backup-manager selftest                       # self-contained round trip
+backup-manager engine init
+backup-manager engine backup --source-id <id> [--exclude <glob>] <paths>...
+backup-manager engine snapshots | ls <snap> <path> | cat <snap> <path> | restore <snap> <path> <dest>
+backup-manager engine check [--read-data]
+backup-manager engine selftest                # self-contained round trip
 ```
 
 S3: `BACKUP_REPOSITORY=s3://<bucket>/<prefix>` plus `BACKUP_S3_ENDPOINT`,

@@ -11,7 +11,29 @@ This page describes what exists in the code today.
 | `src/engine/control.rs` | Cancellation token, progress state, `GuardedBackend`, `CancellableSource`. |
 | `src/engine/location.rs` | `RepoSpec`/`BackendSpec` (local, S3) and `Secret`, translated to backend options. |
 | `src/engine/error.rs` | `EngineError` with stable `ErrorCategory`. |
-| `src/main.rs` | Temporary M0 spike CLI. |
+| `src/domain.rs` | Sources, repositories, destinations, retention; validation rules. Also the TOML/API schema. |
+| `src/config.rs` | Config file, settings precedence, atomic writes, `ConfigService` (single writer, revisions, reload). |
+| `src/secret.rs` | Resolves secret references (file/env) and builds engine `RepoSpec`s. |
+| `src/store.rs` | SQLite state (SQLx) and migrations in `migrations/`. |
+| `src/auth.rs` | Basic auth, failed-login limiter, CSRF checks. |
+| `src/api/` | `/api/v1` handlers, problem details, OpenAPI (`openapi/v1.yaml`). |
+| `src/health.rs` | `/health/live`, `/health/ready`. |
+| `src/server.rs` | State assembly, instance lock, middleware, serve/shutdown/SIGHUP. |
+| `src/cli.rs`, `src/main.rs` | Command line (binary only). |
+| `src/engine_tools.rs` | Hidden `engine` subcommand: M0 spike tools for smoke/compat tests. |
+
+## Service
+
+```
+request → access log → security headers → body limit (256 KiB) → auth → CSRF → handler
+```
+
+- Configuration: `ConfigService` holds the active revision as an `Arc`; handlers read it
+  without locks. Writes take a mutex, re-check the file on disk, apply the change to a copy,
+  validate everything, write atomically, then swap. Audit events and revisions go to SQLite
+  afterwards (a failed audit write is logged, not returned: the change already happened).
+- Engine calls from handlers (repository test) run on dedicated threads bounded by a
+  semaphore whose permit moves into the thread.
 
 ## Engine contract
 
