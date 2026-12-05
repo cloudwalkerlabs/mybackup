@@ -12,7 +12,8 @@ export default defineConfig({
   // One server with shared state: tests run in order.
   workers: 1,
   fullyParallel: false,
-  retries: process.env.CI ? 1 : 0,
+  // No retries: tests build on each other's server state, so a retry would start wrong.
+  retries: 0,
   timeout: 60_000,
   expect: { timeout: 20_000 },
   reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : 'list',

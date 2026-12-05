@@ -308,9 +308,7 @@
   <section aria-labelledby="rsettings">
     <h2 id="rsettings">Settings</h2>
     <div class="card">
-      {#key etag}
-        <RepositorySettings repository={r} ifMatch={etag} onsaved={() => repo.reload()} />
-      {/key}
+      <RepositorySettings repository={r} ifMatch={etag} onsaved={() => repo.reload()} />
     </div>
   </section>
 

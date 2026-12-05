@@ -11,7 +11,7 @@
     onsaved,
   }: { source: Source; ifMatch: string | null; onsaved: () => void } = $props();
 
-  // The form edits a copy; it is re-created (keyed) when the source reloads.
+  // The form edits its own copy (it keeps what was saved; the revision prop stays current).
   // svelte-ignore state_referenced_locally
   let name = $state(source.name);
   // svelte-ignore state_referenced_locally

@@ -257,9 +257,7 @@
   <section aria-labelledby="settings">
     <h2 id="settings">Settings</h2>
     <div class="card">
-      {#key etag}
-        <SourceForm source={src} ifMatch={etag} onsaved={changed} />
-      {/key}
+      <SourceForm source={src} ifMatch={etag} onsaved={changed} />
     </div>
   </section>
 
