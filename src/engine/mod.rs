@@ -11,6 +11,7 @@
 mod control;
 mod error;
 mod location;
+mod restore;
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -22,15 +23,16 @@ use std::time::Duration;
 use jiff::{Span, Timestamp, Zoned};
 use rustic_core::repofile::{Node, NodeType, SnapshotFile};
 use rustic_core::{
-    BackupOptions, CheckOptions, ConfigOptions, Credentials, IndexedFullStatus, KeepOptions,
-    KeyOptions, LocalDestination, LocalSource, LsOptions, OpenStatus, PruneOptions, Repository,
-    RepositoryBackends, RepositoryOptions, RestoreOptions, RusticResult, SnapshotGroupCriterion,
-    SnapshotOptions,
+    BackupOptions, CheckOptions, ConfigOptions, Credentials, FileType, IndexedFullStatus,
+    KeepOptions, KeyOptions, LocalDestination, LocalSource, LsOptions, OpenStatus, PruneOptions,
+    ReadBackend, Repository, RepositoryBackends, RepositoryOptions, RestoreOptions, RusticResult,
+    SnapshotGroupCriterion, SnapshotOptions,
 };
 
 pub use control::{CancelToken, OpContext, ProgressHandle, ProgressSnapshot};
 pub use error::{EngineError, EngineResult, ErrorCategory};
 pub use location::{BackendSpec, RepoSpec, Secret};
+pub use restore::{ConflictPolicy, RestoreDone, RestoreInspection, create_dirs_nofollow};
 
 use control::{CancelPolicy, CancellableSource, GuardedBackend, ProgressBridge};
 
@@ -85,6 +87,27 @@ pub struct SnapshotInfo {
     pub source_id: Option<String>,
     pub run_id: Option<String>,
     pub item_errors: Option<u64>,
+    /// Totals recorded by the program that wrote the snapshot, when available.
+    pub summary: Option<SnapshotTotals>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotTotals {
+    pub files: u64,
+    pub dirs: u64,
+    /// Logical bytes of the files in the snapshot.
+    pub bytes: u64,
+    pub backup_start: Timestamp,
+    pub backup_end: Timestamp,
+}
+
+/// A regular file resolved inside a snapshot, ready to be streamed.
+#[derive(Debug, Clone)]
+pub struct FileHandle {
+    node: Node,
+    pub name: OsString,
+    pub size: u64,
+    pub mtime: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +127,8 @@ pub struct DirEntry {
     pub mtime: Option<Timestamp>,
     pub mode: Option<u32>,
     pub has_children: bool,
+    /// Symlink target (raw bytes), not followed.
+    pub link_target: Option<OsString>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -162,12 +187,16 @@ fn backends(
     spec: &RepoSpec,
     ctx: &OpContext,
     policy: &CancelPolicy,
-) -> EngineResult<RepositoryBackends> {
+) -> EngineResult<(RepositoryBackends, Arc<GuardedBackend>)> {
     let raw = location::to_backend_options(&spec.backend)
         .to_backends()
         .map_err(|e| EngineError::new(ErrorCategory::InvalidConfig, e.display_log()))?;
-    let guarded = GuardedBackend::new(raw.repository(), ctx.clone(), policy.clone());
-    Ok(RepositoryBackends::new(Arc::new(guarded), None))
+    let guarded = Arc::new(GuardedBackend::new(
+        raw.repository(),
+        ctx.clone(),
+        policy.clone(),
+    ));
+    Ok((RepositoryBackends::new(guarded.clone(), None), guarded))
 }
 
 fn repo_options(spec: &RepoSpec) -> RepositoryOptions {
@@ -183,14 +212,15 @@ fn new_repo(
     spec: &RepoSpec,
     ctx: &OpContext,
     policy: &CancelPolicy,
-) -> EngineResult<Repository<()>> {
-    let be = backends(spec, ctx, policy)?;
-    Repository::new_with_progress(
+) -> EngineResult<(Repository<()>, Arc<GuardedBackend>)> {
+    let (be, raw) = backends(spec, ctx, policy)?;
+    let repo = Repository::new_with_progress(
         &repo_options(spec),
         &be,
         ProgressBridge(ctx.progress.clone()),
     )
-    .map_err(|e| EngineError::from_rustic(&e, false))
+    .map_err(|e| EngineError::from_rustic(&e, false))?;
+    Ok((repo, raw))
 }
 
 /// Run `f`, mapping Rustic errors and containing panics (requires `panic = "unwind"`).
@@ -198,6 +228,11 @@ fn guarded<T>(ctx: &OpContext, f: impl FnOnce() -> RusticResult<T>) -> EngineRes
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(Ok(v)) => Ok(v),
         Ok(Err(e)) => Err(EngineError::from_rustic(&e, ctx.cancel.is_cancelled())),
+        // Rustic's restore unwraps failed pack reads inside its thread pool; after a
+        // cancellation those failures are our own refusals, not a broken engine.
+        Err(_) if ctx.cancel.is_cancelled() => {
+            Err(EngineError::new(ErrorCategory::Cancelled, "cancelled"))
+        }
         Err(panic) => {
             let msg = panic
                 .downcast_ref::<&str>()
@@ -224,13 +259,13 @@ fn check_cancel(ctx: &OpContext) -> EngineResult<()> {
 /// cannot reveal the repository identity: the id lives inside the encrypted config file
 /// (`config_id()` is only the storage id of that file). Use [`open`] + [`OpenRepo::info`].
 pub fn probe(spec: &RepoSpec, ctx: &OpContext) -> EngineResult<bool> {
-    let repo = new_repo(spec, ctx, &CancelPolicy::default())?;
+    let (repo, _) = new_repo(spec, ctx, &CancelPolicy::default())?;
     guarded(ctx, || repo.config_id()).map(|id| id.is_some())
 }
 
 /// Explicitly create a new repository. Never re-initializes an existing one.
 pub fn init(spec: &RepoSpec, ctx: &OpContext) -> EngineResult<RepoInfo> {
-    let repo = new_repo(spec, ctx, &CancelPolicy::default())?;
+    let (repo, _) = new_repo(spec, ctx, &CancelPolicy::default())?;
     if guarded(ctx, || repo.config_id())?.is_some() {
         return Err(EngineError::new(
             ErrorCategory::AlreadyInitialized,
@@ -247,7 +282,7 @@ pub fn init(spec: &RepoSpec, ctx: &OpContext) -> EngineResult<RepoInfo> {
 /// Open an existing repository for one operation.
 pub fn open(spec: &RepoSpec, ctx: &OpContext) -> EngineResult<OpenRepo> {
     let cancel_policy = CancelPolicy::default();
-    let repo = new_repo(spec, ctx, &cancel_policy)?;
+    let (repo, backend) = new_repo(spec, ctx, &cancel_policy)?;
     if guarded(ctx, || repo.config_id())?.is_none() {
         return Err(EngineError::new(
             ErrorCategory::NotInitialized,
@@ -258,6 +293,7 @@ pub fn open(spec: &RepoSpec, ctx: &OpContext) -> EngineResult<OpenRepo> {
     let repo = guarded(ctx, || repo.open(&creds))?;
     Ok(OpenRepo {
         repo,
+        backend,
         ctx: ctx.clone(),
         cancel_policy,
     })
@@ -286,7 +322,23 @@ fn snapshot_info(s: &SnapshotFile) -> SnapshotInfo {
         run_id: find(RUN_TAG_PREFIX),
         tags,
         item_errors: s.summary.as_ref().map(|x| x.error_count),
+        summary: s.summary.as_ref().map(|x| SnapshotTotals {
+            files: x.total_files_processed,
+            dirs: x.total_dirs_processed,
+            bytes: x.total_bytes_processed,
+            backup_start: x.backup_start.timestamp(),
+            backup_end: x.backup_end.timestamp(),
+        }),
     }
+}
+
+fn sorted_snapshots<S: rustic_core::Open>(
+    repo: &Repository<S>,
+    ctx: &OpContext,
+) -> EngineResult<Vec<SnapshotInfo>> {
+    let mut snaps = guarded(ctx, || repo.get_all_snapshots())?;
+    snaps.sort_by(|a, b| a.time.cmp(&b.time).then_with(|| a.id.cmp(&b.id)));
+    Ok(snaps.iter().map(snapshot_info).collect())
 }
 
 /// Validate a snapshot-internal path: only normal components, no `..`, no NUL.
@@ -317,6 +369,7 @@ pub fn snapshot_path_components(path: &Path) -> EngineResult<Vec<OsString>> {
 
 pub struct OpenRepo {
     repo: Repository<OpenStatus>,
+    backend: Arc<GuardedBackend>,
     ctx: OpContext,
     cancel_policy: CancelPolicy,
 }
@@ -326,10 +379,9 @@ impl OpenRepo {
         info_of(&self.repo)
     }
 
+    /// All snapshots, oldest first.
     pub fn snapshots(&self) -> EngineResult<Vec<SnapshotInfo>> {
-        let mut snaps = guarded(&self.ctx, || self.repo.get_all_snapshots())?;
-        snaps.sort_by(|a, b| a.time.cmp(&b.time));
-        Ok(snaps.iter().map(snapshot_info).collect())
+        sorted_snapshots(&self.repo, &self.ctx)
     }
 
     fn latest_for_source(&self, source_id: &str) -> EngineResult<Option<SnapshotFile>> {
@@ -543,20 +595,65 @@ impl OpenRepo {
 
     /// Load the full index for browsing, file reads and restore.
     pub fn indexed(self) -> EngineResult<IndexedRepo> {
+        // Listed before loading: if the index changes meanwhile, the fingerprint is stale
+        // and the next freshness check reloads (never the other way round).
+        let index_files = index_fingerprint(&self.backend, &self.ctx)?;
+        let info = info_of(&self.repo);
         let repo = guarded(&self.ctx, || self.repo.to_indexed())?;
         Ok(IndexedRepo {
             repo,
+            backend: self.backend,
             ctx: self.ctx,
+            info,
+            index_files,
         })
     }
 }
 
+fn index_fingerprint(be: &GuardedBackend, ctx: &OpContext) -> EngineResult<Vec<String>> {
+    let mut ids: Vec<String> = guarded(ctx, || be.list_with_size(FileType::Index))?
+        .into_iter()
+        .map(|(id, _)| id.to_hex().to_string())
+        .collect();
+    ids.sort_unstable();
+    Ok(ids)
+}
+
+/// A repository with its full index loaded: browsing, file reads and restore.
+///
+/// Read methods take `&self` and may be called from several threads at once (Rustic's
+/// indexed repository is `Sync`). A handle shared that way is created with a context
+/// that is never cancelled; per-call cancellation is checked between chunks instead.
 pub struct IndexedRepo {
     repo: Repository<IndexedFullStatus>,
+    backend: Arc<GuardedBackend>,
     ctx: OpContext,
+    info: RepoInfo,
+    /// Index files present when the index was loaded.
+    index_files: Vec<String>,
 }
 
 impl IndexedRepo {
+    pub fn info(&self) -> RepoInfo {
+        self.info.clone()
+    }
+
+    /// Whether the loaded index still matches the repository: true unless index files were
+    /// added or removed since (a backup, forget or prune). One listing request; no data read.
+    pub fn is_current(&self) -> EngineResult<bool> {
+        Ok(index_fingerprint(&self.backend, &self.ctx)? == self.index_files)
+    }
+
+    /// All snapshots, oldest first (always read from the repository, never cached).
+    pub fn snapshots(&self) -> EngineResult<Vec<SnapshotInfo>> {
+        sorted_snapshots(&self.repo, &self.ctx)
+    }
+
+    /// One snapshot by full id.
+    pub fn snapshot_info(&self, snapshot_id: &str) -> EngineResult<SnapshotInfo> {
+        self.snapshot(snapshot_id).map(|s| snapshot_info(&s))
+    }
+
     fn snapshot(&self, snapshot_id: &str) -> EngineResult<SnapshotFile> {
         if snapshot_id.len() != 64 || !snapshot_id.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(EngineError::new(
@@ -622,21 +719,18 @@ impl IndexedRepo {
                 mtime: n.meta.mtime,
                 mode: n.meta.mode,
                 has_children: n.subtree.is_some(),
+                link_target: match &n.node_type {
+                    NodeType::Symlink { .. } => Some(n.node_type.to_link().as_os_str().to_owned()),
+                    _ => None,
+                },
             })
             .collect();
         out.sort_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes()));
         Ok(out)
     }
 
-    /// Stream a regular file to `sink` in bounded chunks. Symlinks are not followed.
-    /// Returns bytes written. Memory use is bounded by `chunk_size` plus Rustic's blob cache.
-    pub fn read_file(
-        &self,
-        snapshot_id: &str,
-        path: &Path,
-        sink: &mut dyn Write,
-        chunk_size: usize,
-    ) -> EngineResult<u64> {
+    /// Resolve a regular file inside a snapshot. Symlinks are not followed.
+    pub fn file(&self, snapshot_id: &str, path: &Path) -> EngineResult<FileHandle> {
         let node = self.resolve(snapshot_id, path)?;
         if !matches!(node.node_type, NodeType::File) {
             return Err(EngineError::new(
@@ -644,15 +738,34 @@ impl IndexedRepo {
                 "only regular files can be downloaded",
             ));
         }
-        let size = node.meta.size;
-        let file = guarded(&self.ctx, || self.repo.open_file(&node))?;
+        Ok(FileHandle {
+            name: node.name().into_owned(),
+            size: node.meta.size,
+            mtime: node.meta.mtime,
+            node,
+        })
+    }
+
+    /// Stream a resolved file to `sink` in bounded chunks, stopping when `cancel` is set.
+    /// Returns bytes written. Memory use is bounded by `chunk_size` plus Rustic's blob cache.
+    pub fn stream_file(
+        &self,
+        file: &FileHandle,
+        sink: &mut dyn Write,
+        chunk_size: usize,
+        cancel: &CancelToken,
+    ) -> EngineResult<u64> {
+        let size = file.size;
+        let open = guarded(&self.ctx, || self.repo.open_file(&file.node))?;
         let chunk = chunk_size.max(4096) as u64;
         let mut offset = 0u64;
         while offset < size {
-            check_cancel(&self.ctx)?;
+            if cancel.is_cancelled() || self.ctx.cancel.is_cancelled() {
+                return Err(EngineError::new(ErrorCategory::Cancelled, "cancelled"));
+            }
             let len = chunk.min(size - offset);
             let bytes = guarded(&self.ctx, || {
-                self.repo.read_file_at(&file, offset as usize, len as usize)
+                self.repo.read_file_at(&open, offset as usize, len as usize)
             })?;
             if bytes.is_empty() {
                 return Err(EngineError::new(
@@ -665,6 +778,19 @@ impl IndexedRepo {
             offset += bytes.len() as u64;
         }
         Ok(offset)
+    }
+
+    /// Stream a regular file to `sink` in bounded chunks. Symlinks are not followed.
+    /// Returns bytes written.
+    pub fn read_file(
+        &self,
+        snapshot_id: &str,
+        path: &Path,
+        sink: &mut dyn Write,
+        chunk_size: usize,
+    ) -> EngineResult<u64> {
+        let file = self.file(snapshot_id, path)?;
+        self.stream_file(&file, sink, chunk_size, &self.ctx.cancel.clone())
     }
 
     /// Restore `path` (file or directory) from a snapshot into `dest`.

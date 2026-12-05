@@ -62,6 +62,9 @@ struct GlobalArgs {
     /// Serve /health/live without authentication
     #[arg(long, env = "BACKUP_PUBLIC_LIVENESS", global = true)]
     public_liveness: bool,
+    /// Directory restores are written into (restores are disabled without one)
+    #[arg(long, env = "BACKUP_RESTORE_ROOT", global = true, value_name = "DIR")]
+    restore_root: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -127,6 +130,7 @@ impl GlobalArgs {
             admin_password_file: self.admin_password_file.clone(),
             config_read_only: self.config_read_only,
             public_liveness: self.public_liveness,
+            restore_root: self.restore_root.clone(),
         }
     }
 }

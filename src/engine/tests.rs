@@ -134,6 +134,7 @@ fn cancel_before_start_does_nothing() {
     let e = open(&spec, &OpContext::default()).unwrap();
     let e = OpenRepo {
         repo: e.repo,
+        backend: e.backend,
         ctx,
         cancel_policy: e.cancel_policy,
     }
@@ -438,4 +439,256 @@ fn overlap_within_grace_is_recoverable_but_check_fails_until_recovered() {
     assert!(r.later_prunes.iter().all(Result::is_ok), "{r:#?}");
     assert!(r.check_after_maintenance.is_ok(), "{r:#?}");
     assert!(r.restore_after_maintenance);
+}
+
+// ---- Restore safety (M3) ----------------------------------------------------------------
+
+use rustic_core::ReadSourceOpen;
+use rustic_core::repofile::Metadata;
+
+struct BytesOpen(Vec<u8>);
+
+impl ReadSourceOpen for BytesOpen {
+    type Reader = std::io::Cursor<Vec<u8>>;
+    fn open(self) -> RusticResult<Self::Reader> {
+        Ok(std::io::Cursor::new(self.0))
+    }
+}
+
+/// A source yielding fabricated entries, to write snapshots no real filesystem produces.
+struct CraftedSource(Vec<(PathBuf, Node, Option<Vec<u8>>)>);
+
+impl ReadSource for CraftedSource {
+    type Open = BytesOpen;
+    type Iter = std::vec::IntoIter<RusticResult<ReadSourceEntry<BytesOpen>>>;
+    fn size(&self) -> RusticResult<Option<u64>> {
+        Ok(None)
+    }
+    fn entries(&self) -> Self::Iter {
+        self.0
+            .iter()
+            .map(|(path, node, data)| {
+                Ok(ReadSourceEntry {
+                    path: path.clone(),
+                    node: node.clone(),
+                    open: data.clone().map(BytesOpen),
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+    }
+}
+
+fn dir(name: &str) -> Node {
+    let meta = Metadata {
+        mode: Some(0o755),
+        ..Default::default()
+    };
+    Node::new_node(std::ffi::OsStr::new(name), NodeType::Dir, meta)
+}
+
+fn file(name: &str, data: &[u8]) -> Node {
+    let meta = Metadata {
+        mode: Some(0o644),
+        size: data.len() as u64,
+        ..Default::default()
+    };
+    Node::new_node(std::ffi::OsStr::new(name), NodeType::File, meta)
+}
+
+fn crafted_snapshot(spec: &RepoSpec, entries: Vec<(&str, Node, Option<&[u8]>)>) -> String {
+    let anchor = TempDir::new().unwrap();
+    let entries: Vec<_> = entries
+        .into_iter()
+        .map(|(p, n, d)| (PathBuf::from(p), n, d.map(<[u8]>::to_vec)))
+        .collect();
+    open(spec, &OpContext::default())
+        .unwrap()
+        .backup_with(&req("crafted", anchor.path()), move |_, _| {
+            Ok(CraftedSource(entries))
+        })
+        .unwrap()
+        .snapshot_id
+}
+
+fn indexed(spec: &RepoSpec) -> IndexedRepo {
+    open(spec, &OpContext::default())
+        .unwrap()
+        .indexed()
+        .unwrap()
+}
+
+#[test]
+fn restore_refuses_a_symlink_and_directory_with_the_same_name() {
+    let repo = TempDir::new().unwrap();
+    let spec = spec(repo.path());
+    init(&spec, &OpContext::default()).unwrap();
+    let outside = TempDir::new().unwrap();
+    let link = Node::new_node(
+        std::ffi::OsStr::new("x"),
+        NodeType::from_link(outside.path()),
+        Metadata::default(),
+    );
+    // `/d/x` is a symlink to `outside`, and the tree also has a directory `/d/x` holding
+    // `pwned`: restoring naively would write `outside/pwned`.
+    let snap = crafted_snapshot(
+        &spec,
+        vec![
+            ("/d", dir("d"), None),
+            ("/d/x", link, None),
+            ("/d/x/pwned", file("pwned", b"gotcha"), Some(b"gotcha")),
+        ],
+    );
+    let idx = indexed(&spec);
+    let names: Vec<_> = idx
+        .list_dir(&snap, Path::new("/d"))
+        .unwrap()
+        .into_iter()
+        .map(|e| (e.name, e.kind))
+        .collect();
+    assert_eq!(
+        names.len(),
+        2,
+        "the crafted tree has a duplicate: {names:?}"
+    );
+
+    let target = TempDir::new().unwrap();
+    let t = target.path().join("out");
+    let e = idx
+        .inspect_restore(&snap, &[PathBuf::from("/")], &t)
+        .unwrap_err();
+    assert_eq!(e.category, ErrorCategory::UnsafeSnapshot, "{e}");
+    let e = idx
+        .restore_into(&snap, &[PathBuf::from("/d")], &t, ConflictPolicy::Fail)
+        .unwrap_err();
+    assert_eq!(e.category, ErrorCategory::UnsafeSnapshot, "{e}");
+    assert!(!t.exists(), "nothing written");
+    assert!(!outside.path().join("pwned").exists());
+}
+
+#[test]
+fn restore_refuses_unsafe_names() {
+    let repo = TempDir::new().unwrap();
+    let spec = spec(repo.path());
+    init(&spec, &OpContext::default()).unwrap();
+    for name in ["..", "a/b"] {
+        let snap = crafted_snapshot(
+            &spec,
+            vec![
+                ("/d", dir("d"), None),
+                ("/d/evil", file(name, b"x"), Some(b"x")),
+            ],
+        );
+        let target = TempDir::new().unwrap();
+        let t = target.path().join("out");
+        let e = indexed(&spec)
+            .restore_into(&snap, &[PathBuf::from("/")], &t, ConflictPolicy::Fail)
+            .unwrap_err();
+        assert_eq!(e.category, ErrorCategory::UnsafeSnapshot, "{name}: {e}");
+        assert!(!t.exists());
+    }
+}
+
+#[test]
+fn overwrite_refuses_symlinks_in_the_target_and_keeps_unrelated_files() {
+    let repo = TempDir::new().unwrap();
+    let spec = spec(repo.path());
+    init(&spec, &OpContext::default()).unwrap();
+    let src = TempDir::new().unwrap();
+    fill(&src.path().join("sub"), 2, 1000, 3);
+    std::fs::write(src.path().join("top.txt"), b"v1").unwrap();
+    let snap = open(&spec, &OpContext::default())
+        .unwrap()
+        .backup(&req("s", src.path()))
+        .unwrap()
+        .snapshot_id;
+    let src_c = std::fs::canonicalize(src.path()).unwrap();
+    let idx = indexed(&spec);
+    let target = TempDir::new().unwrap();
+    let t = target.path().join("out");
+    let sel = [src_c.clone()];
+
+    let done = idx
+        .restore_into(&snap, &sel, &t, ConflictPolicy::Fail)
+        .unwrap();
+    assert_eq!(done.files_restored, 3);
+    let restored = t.join(src_c.strip_prefix("/").unwrap());
+    assert_eq!(std::fs::read(restored.join("top.txt")).unwrap(), b"v1");
+
+    // Fail policy: the target is no longer empty.
+    let e = idx
+        .restore_into(&snap, &sel, &t, ConflictPolicy::Fail)
+        .unwrap_err();
+    assert_eq!(e.category, ErrorCategory::Conflict);
+
+    // Overwrite: unrelated files stay, changed files are restored.
+    std::fs::write(restored.join("top.txt"), b"local change").unwrap();
+    std::fs::write(restored.join("unrelated.txt"), b"keep me").unwrap();
+    let insp = idx.inspect_restore(&snap, &sel, &t).unwrap();
+    assert!(
+        insp.existing >= 3 && insp.symlink_conflicts == 0,
+        "{insp:?}"
+    );
+    idx.restore_into(&snap, &sel, &t, ConflictPolicy::Overwrite)
+        .unwrap();
+    assert_eq!(std::fs::read(restored.join("top.txt")).unwrap(), b"v1");
+    assert_eq!(
+        std::fs::read(restored.join("unrelated.txt")).unwrap(),
+        b"keep me"
+    );
+
+    // A symlink where the snapshot has a directory would redirect writes: refused.
+    let outside = TempDir::new().unwrap();
+    std::fs::remove_dir_all(restored.join("sub")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), restored.join("sub")).unwrap();
+    let insp = idx.inspect_restore(&snap, &sel, &t).unwrap();
+    assert_eq!(insp.symlink_conflicts, 1, "{insp:?}");
+    let e = idx
+        .restore_into(&snap, &sel, &t, ConflictPolicy::Overwrite)
+        .unwrap_err();
+    assert_eq!(e.category, ErrorCategory::Conflict, "{e}");
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+
+    // Also above the selection: a symlinked parent directory.
+    let t2 = target.path().join("out2");
+    let first = src_c.components().nth(1).unwrap();
+    std::fs::create_dir(&t2).unwrap();
+    std::os::unix::fs::symlink(outside.path(), t2.join(first)).unwrap();
+    let e = idx
+        .restore_into(&snap, &sel, &t2, ConflictPolicy::Overwrite)
+        .unwrap_err();
+    assert_eq!(e.category, ErrorCategory::Conflict, "{e}");
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn cancelled_restore_reports_cancelled() {
+    let repo = TempDir::new().unwrap();
+    let spec = spec(repo.path());
+    init(&spec, &OpContext::default()).unwrap();
+    let src = TempDir::new().unwrap();
+    fill(src.path(), 40, 256 * 1024, 4);
+    let snap = open(&spec, &OpContext::default())
+        .unwrap()
+        .backup(&req("s", src.path()))
+        .unwrap()
+        .snapshot_id;
+    // Cancellation arrives while Rustic's restore pool reads pack data: its reader threads
+    // unwrap the refused reads (a panic), which must surface as a cancellation.
+    let ctx = OpContext {
+        cancel_on_data_read: true,
+        ..Default::default()
+    };
+    let idx = open(&spec, &ctx).unwrap().indexed().unwrap();
+    let target = TempDir::new().unwrap();
+    let out = target.path().join("out");
+    let r = idx.restore_into(
+        &snap,
+        &[std::fs::canonicalize(src.path()).unwrap()],
+        &out,
+        ConflictPolicy::Fail,
+    );
+    assert!(out.exists(), "cancelled after writing started");
+    let e = r.unwrap_err();
+    assert_eq!(e.category, ErrorCategory::Cancelled, "{e}");
 }

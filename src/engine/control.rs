@@ -79,6 +79,9 @@ pub struct OpContext {
     /// Test-only fault injection: fail backend writes once this many bytes were written.
     #[doc(hidden)]
     pub fail_writes_after_bytes: Option<u64>,
+    /// Test-only: request cancellation at the first data pack read (restore, file read).
+    #[doc(hidden)]
+    pub cancel_on_data_read: bool,
 }
 
 // ---- Rustic progress bridge -------------------------------------------------------------
@@ -223,6 +226,10 @@ impl ReadBackend for GuardedBackend {
         offset: u32,
         length: u32,
     ) -> RusticResult<Bytes> {
+        // Tree packs are read cacheable, data packs not.
+        if self.ctx.cancel_on_data_read && tpe == FileType::Pack && !cacheable {
+            self.ctx.cancel.cancel();
+        }
         self.check_read()?;
         self.inner.read_partial(tpe, id, cacheable, offset, length)
     }

@@ -312,6 +312,7 @@ dependencies = [
  "hex",
  "jiff 0.2.46",
  "jiff 1.1.0",
+ "nix",
  "rand 0.9.5",
  "reqwest",
  "rustic_backend",

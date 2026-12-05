@@ -38,6 +38,8 @@ tracing = "0.1.44"
 uuid = { version = "1.29.3", features = ["v4", "serde"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 tokio-stream = { version = "0.1.19", features = ["sync"] }
+# Already a Rustic dependency; used for statvfs (free space before a restore).
+nix = { version = "0.32", default-features = false, features = ["fs"] }
 
 [dev-dependencies]
 tempfile = "3"

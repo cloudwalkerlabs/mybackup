@@ -23,6 +23,13 @@ pub enum ErrorCategory {
     UnsupportedNode,
     /// The operation observed a cancellation request and stopped without committing.
     Cancelled,
+    /// The snapshot contains entries that cannot be restored safely (unsafe or duplicate
+    /// names); nothing was written.
+    UnsafeSnapshot,
+    /// The restore target holds data that conflicts with the restore.
+    Conflict,
+    /// The local restore destination failed (permissions, disk full, ...).
+    Destination,
     /// I/O or remote backend failure; possibly retryable.
     Backend,
     /// A panic was caught inside the engine; treat the repository handle as poisoned.

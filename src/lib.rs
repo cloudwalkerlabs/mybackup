@@ -9,6 +9,7 @@ pub mod events;
 pub mod health;
 pub mod metrics;
 pub mod ops;
+pub mod recovery;
 pub mod scheduler;
 pub mod secret;
 pub mod server;

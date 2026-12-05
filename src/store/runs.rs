@@ -38,6 +38,8 @@ pub struct NewOp {
     pub repository_id: Uuid,
     pub params: OpParams,
     pub max_attempts: u32,
+    /// Client-chosen key: a repeated request returns the operation created first.
+    pub idempotency_key: Option<String>,
 }
 
 /// Outcome of one attempt.
@@ -400,6 +402,20 @@ impl Store {
     pub async fn enqueue_op(&self, op: &NewOp) -> Result<(Uuid, bool), StoreError> {
         let mut tx = self.immediate().await?;
         let params = serde_json::to_string(&op.params).expect("params serialize");
+        if let Some(key) = &op.idempotency_key
+            && let Some(row) = sqlx::query(
+                "SELECT id FROM operations WHERE repository_id = ? AND kind = ? \
+                 AND idempotency_key = ?",
+            )
+            .bind(op.repository_id.to_string())
+            .bind(op.kind.as_str())
+            .bind(key)
+            .fetch_optional(&mut *tx)
+            .await?
+        {
+            tx.commit().await?;
+            return Ok((row.get::<String, _>(0).parse().unwrap_or_default(), false));
+        }
         if let Some(row) = sqlx::query(
             "SELECT id FROM operations WHERE kind = ? AND repository_id = ? AND params = ? \
              AND state IN ('queued', 'retry_wait', 'running', 'cancel_requested') LIMIT 1",
@@ -416,7 +432,7 @@ impl Store {
         let id = Uuid::new_v4();
         sqlx::query(
             "INSERT INTO operations (id, kind, repository_id, state, params, max_attempts, \
-             created_at) VALUES (?, ?, ?, 'queued', ?, ?, ?)",
+             created_at, idempotency_key) VALUES (?, ?, ?, 'queued', ?, ?, ?, ?)",
         )
         .bind(id.to_string())
         .bind(op.kind.as_str())
@@ -424,6 +440,7 @@ impl Store {
         .bind(&params)
         .bind(op.max_attempts)
         .bind(now())
+        .bind(&op.idempotency_key)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -440,6 +457,23 @@ impl Store {
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.iter().map(op_from_row).collect())
+    }
+
+    /// Whether an exclusive operation (init, check) waits for admission on a repository.
+    pub async fn exclusive_waiting(
+        &self,
+        repository_id: Uuid,
+        at: &str,
+    ) -> Result<bool, StoreError> {
+        Ok(sqlx::query(
+            "SELECT 1 FROM operations WHERE repository_id = ? AND kind IN ('init', 'check') \
+             AND (state = 'queued' OR (state = 'retry_wait' AND not_before <= ?)) LIMIT 1",
+        )
+        .bind(repository_id.to_string())
+        .bind(at)
+        .fetch_optional(&self.pool)
+        .await?
+        .is_some())
     }
 
     /// Earliest pending retry, to know when to wake up.
