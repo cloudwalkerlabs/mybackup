@@ -392,6 +392,10 @@ fn overlap_with_zero_grace_loses_data() {
     eprintln!("{r:#?}");
     r.backup.as_ref().expect("backup itself reports success");
     assert!(!r.restore_after_backup, "data referenced by B was deleted");
+    assert!(
+        r.later_prunes.iter().all(Result::is_err),
+        "maintenance now fails too"
+    );
     assert!(r.check_after_maintenance.is_err());
 }
 
@@ -408,6 +412,7 @@ fn overlap_within_grace_is_recoverable_but_check_fails_until_recovered() {
         r.check_after_backup.is_err(),
         "upstream behaviour changed: {r:#?}"
     );
+    assert!(r.later_prunes.iter().all(Result::is_ok), "{r:#?}");
     assert!(r.check_after_maintenance.is_ok(), "{r:#?}");
     assert!(r.restore_after_maintenance);
 }

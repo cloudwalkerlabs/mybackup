@@ -22,7 +22,7 @@ Instructions for coding agents (Claude Code, Codex, etc.) working in this reposi
 - Never shell out to `restic`/`rustic` binaries from product code. The official Restic binary may
   only be used as a **test-only** tool (via container) for compatibility checks.
 - Never log or return secrets (repository passwords, S3 keys, admin password).
-- Destructive tests use disposable repositories under temp dirs or throwaway MinIO buckets only.
+- Destructive tests use disposable repositories under temp dirs or throwaway S3 test-service prefixes only (`scripts/s3-test.sh`).
 
 ## Commands
 
@@ -31,12 +31,22 @@ cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
 cargo test                                  # unit + local-backend integration tests
 scripts/s3-test.sh start && eval "$(scripts/s3-test.sh env)" && cargo test -- --ignored s3
-scripts/restic-compat.sh                    # cross-compat with official restic (container)
+scripts/restic-compat.sh target/release/backup-manager   # official restic, container, test-only
 scripts/build-musl.sh                       # x86_64 + aarch64 musl builds via `cross`
 ```
 
 Tests requiring external services are `#[ignore]` and gated on env vars documented in
 `docs/development.md`, so plain `cargo test` works offline after dependencies are fetched.
+CI (`.github/workflows/ci.yml`) runs all of the above plus native amd64/arm64 musl smoke tests.
+
+## Findings that bite (details in ADRs)
+
+- Rustic `Id` `Display` is 8 chars: always use `to_hex()` (ADR 0001).
+- Rustic commits a snapshot even when source files were unreadable (`item_errors`), and
+  would commit a *partial* one if the source iterator ended early: cancellation relies on
+  `GuardedBackend` failing writes (ADR 0003).
+- Never overlap backups with prune; never use zero `keep_marked` outside tests (ADR 0002).
+- Keep `panic = "unwind"`; panic containment depends on it (ADR 0003).
 
 ## Conventions
 
