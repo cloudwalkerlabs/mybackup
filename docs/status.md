@@ -17,7 +17,7 @@ ADRs for worker isolation, backend features and libc ✅ ([0001](adr/0001-rustic
 | Retention / prune preview | ✅ per-source-tag retention, prune summary, delete-all rejected | `retention_is_scoped_…` |
 | Concurrency backup/backup, backup/read | ✅ supported | `tests/concurrency.rs`, ADR 0002 |
 | Backup/prune with short grace (disposable repo) | ✅ characterized: zero grace loses data; within grace the overlapping snapshot is unrestorable until 2 more prunes | `src/engine/tests.rs`, ADR 0002 |
-| Cancellation, panic isolation; threads vs workers | ✅ cooperative cancel commits nothing; panics contained; in-process chosen | ADR 0003 |
+| Cancellation, panic isolation; threads vs workers | ✅ cooperative cancel commits no snapshot but keeps uploaded data for resume; panics contained; in-process chosen | ADR 0003 |
 | Memory and stream backpressure | ✅ streaming flat at baseline for 4 GiB; backup ≤ ~330 MiB; restore ~1.3 GiB (fixed 20 threads) | ADR 0002 |
 | musl x86_64 + container smoke | ✅ static-pie; distroless nonroot selftest, S3 and TLS | ADR 0004 |
 | musl aarch64 | ✅ static; native selftest + distroless container smoke on `ubuntu-24.04-arm` | CI run 47468031041, ADR 0004 |

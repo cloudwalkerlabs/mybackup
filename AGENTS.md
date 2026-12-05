@@ -43,8 +43,9 @@ CI (`.github/workflows/ci.yml`) runs all of the above plus native amd64/arm64 mu
 
 - Rustic `Id` `Display` is 8 chars: always use `to_hex()` (ADR 0001).
 - Rustic commits a snapshot even when source files were unreadable (`item_errors`), and
-  would commit a *partial* one if the source iterator ended early: cancellation relies on
-  `GuardedBackend` failing writes (ADR 0003).
+  would commit a *partial* one if the source iterator ended early: backup cancellation
+  stops the walk, lets packs/index flush (resume via dedup) and relies on `GuardedBackend`
+  refusing the snapshot write (ADR 0003).
 - Never overlap backups with prune; never use zero `keep_marked` outside tests (ADR 0002).
 - Keep `panic = "unwind"`; panic containment depends on it (ADR 0003).
 

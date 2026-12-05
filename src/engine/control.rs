@@ -127,28 +127,55 @@ impl RusticProgress for PhaseProgress {
 
 // ---- Guarded backend --------------------------------------------------------------------
 
-/// Wraps the raw repository backend to (1) refuse writes and deletes after cancellation,
-/// so a cancelled backup can never commit its snapshot file, (2) count uploaded bytes and
+/// What [`GuardedBackend`] still allows once the operation is cancelled. Shared between the
+/// backend and the [`super::OpenRepo`] that owns it; the operation selects it before starting.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CancelPolicy(Arc<AtomicBool>);
+
+impl CancelPolicy {
+    /// Backup: after cancellation keep flushing data packs, trees and index files so the
+    /// uploaded data is reused by the next backup, but refuse the snapshot write (and any
+    /// delete), so no partial snapshot is ever committed (ADR 0003).
+    pub fn keep_data(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+    fn keeps_data(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// Wraps the raw repository backend to (1) enforce the [`CancelPolicy`] after cancellation:
+/// by default every read, write and delete fails; for backup only the snapshot write and
+/// deletes fail, so a cancelled backup never commits a snapshot, (2) count uploaded bytes and
 /// (3) inject write faults in tests.
 #[derive(Debug)]
 pub(crate) struct GuardedBackend {
     pub inner: Arc<dyn WriteBackend>,
     pub ctx: OpContext,
+    policy: CancelPolicy,
     written: AtomicU64,
 }
 
 impl GuardedBackend {
-    pub fn new(inner: Arc<dyn WriteBackend>, ctx: OpContext) -> Self {
+    pub fn new(inner: Arc<dyn WriteBackend>, ctx: OpContext, policy: CancelPolicy) -> Self {
         Self {
             inner,
             ctx,
+            policy,
             written: AtomicU64::new(0),
         }
     }
 
+    /// Whether cancellation blocks this access: everything by default; with `keep_data`
+    /// only snapshot writes and deletes.
+    fn blocked(&self, tpe: Option<FileType>, delete: bool) -> bool {
+        self.ctx.cancel.is_cancelled()
+            && (!self.policy.keeps_data() || delete || tpe == Some(FileType::Snapshot))
+    }
+
     /// Reads also stop after cancellation so restore/check/download end promptly.
     fn check_read(&self) -> RusticResult<()> {
-        if self.ctx.cancel.is_cancelled() {
+        if self.blocked(None, false) {
             return Err(RusticError::new(
                 rustic_core::ErrorKind::Backend,
                 "operation cancelled; refusing repository read",
@@ -157,8 +184,8 @@ impl GuardedBackend {
         Ok(())
     }
 
-    fn check_write(&self, len: u64) -> RusticResult<()> {
-        if self.ctx.cancel.is_cancelled() {
+    fn check_write(&self, tpe: FileType, len: u64, delete: bool) -> RusticResult<()> {
+        if self.blocked(Some(tpe), delete) {
             return Err(RusticError::new(
                 rustic_core::ErrorKind::Backend,
                 "operation cancelled; refusing repository write",
@@ -212,7 +239,7 @@ impl ReadBackend for GuardedBackend {
 
 impl WriteBackend for GuardedBackend {
     fn create(&self) -> RusticResult<()> {
-        self.check_write(0)?;
+        self.check_write(FileType::Config, 0, false)?;
         self.inner.create()
     }
     fn write_bytes(
@@ -223,13 +250,13 @@ impl WriteBackend for GuardedBackend {
         content: BytesList,
     ) -> RusticResult<()> {
         let len = content.size() as u64;
-        self.check_write(len)?;
+        self.check_write(tpe, len, false)?;
         self.inner.write_bytes(tpe, id, cacheable, content)?;
         self.ctx.progress.add_uploaded(len);
         Ok(())
     }
     fn remove(&self, tpe: FileType, id: &Id, cacheable: bool) -> RusticResult<()> {
-        self.check_write(0)?;
+        self.check_write(tpe, 0, true)?;
         self.inner.remove(tpe, id, cacheable)
     }
 }
@@ -240,7 +267,8 @@ impl WriteBackend for GuardedBackend {
 ///
 /// Rustic's archiver treats source errors as per-item errors (counted, not fatal) and
 /// still commits a snapshot when the iterator ends. Ending iteration early is therefore
-/// only safe together with [`GuardedBackend`], which makes the final snapshot write fail.
+/// only safe together with [`GuardedBackend`] under [`CancelPolicy::keep_data`]: data and
+/// index still flush, the final snapshot write fails.
 pub(crate) struct CancellableSource<S> {
     pub inner: S,
     pub cancel: CancelToken,

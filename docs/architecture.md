@@ -23,6 +23,8 @@ This page describes what exists in the code today.
   uploaded bytes, item errors) and, for tests only, write-fault injection.
 - Backend layering: `Repository` → Rustic cache/decrypt layers → `GuardedBackend` → raw
   local/opendal backend. `GuardedBackend` enforces cancellation and counts uploaded bytes.
+  After cancel it refuses all access, except during backup, where only the snapshot write
+  and deletes are refused so already-read data is kept for the next run (ADR 0003).
 - Snapshots carry reserved tags `bm-source:<source id>` and optionally `bm-run:<run id>`.
   Parent selection and retention use the source tag only.
 - Ids are full 64-char hex. Paths inside snapshots are validated (no `..`, no NUL) and

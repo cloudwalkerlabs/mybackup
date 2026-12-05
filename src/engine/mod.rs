@@ -32,7 +32,7 @@ pub use control::{CancelToken, OpContext, ProgressHandle, ProgressSnapshot};
 pub use error::{EngineError, EngineResult, ErrorCategory};
 pub use location::{BackendSpec, RepoSpec, Secret};
 
-use control::{CancellableSource, GuardedBackend, ProgressBridge};
+use control::{CancelPolicy, CancellableSource, GuardedBackend, ProgressBridge};
 
 /// Reserved tag prefix carrying the stable source UUID (PLAN.md §3).
 pub const SOURCE_TAG_PREFIX: &str = "bm-source:";
@@ -158,11 +158,15 @@ pub enum CheckDepth {
 
 // ---- Entry points ------------------------------------------------------------------------
 
-fn backends(spec: &RepoSpec, ctx: &OpContext) -> EngineResult<RepositoryBackends> {
+fn backends(
+    spec: &RepoSpec,
+    ctx: &OpContext,
+    policy: &CancelPolicy,
+) -> EngineResult<RepositoryBackends> {
     let raw = location::to_backend_options(&spec.backend)
         .to_backends()
         .map_err(|e| EngineError::new(ErrorCategory::InvalidConfig, e.display_log()))?;
-    let guarded = GuardedBackend::new(raw.repository(), ctx.clone());
+    let guarded = GuardedBackend::new(raw.repository(), ctx.clone(), policy.clone());
     Ok(RepositoryBackends::new(Arc::new(guarded), None))
 }
 
@@ -175,8 +179,12 @@ fn repo_options(spec: &RepoSpec) -> RepositoryOptions {
     opts
 }
 
-fn new_repo(spec: &RepoSpec, ctx: &OpContext) -> EngineResult<Repository<()>> {
-    let be = backends(spec, ctx)?;
+fn new_repo(
+    spec: &RepoSpec,
+    ctx: &OpContext,
+    policy: &CancelPolicy,
+) -> EngineResult<Repository<()>> {
+    let be = backends(spec, ctx, policy)?;
     Repository::new_with_progress(
         &repo_options(spec),
         &be,
@@ -216,13 +224,13 @@ fn check_cancel(ctx: &OpContext) -> EngineResult<()> {
 /// cannot reveal the repository identity: the id lives inside the encrypted config file
 /// (`config_id()` is only the storage id of that file). Use [`open`] + [`OpenRepo::info`].
 pub fn probe(spec: &RepoSpec, ctx: &OpContext) -> EngineResult<bool> {
-    let repo = new_repo(spec, ctx)?;
+    let repo = new_repo(spec, ctx, &CancelPolicy::default())?;
     guarded(ctx, || repo.config_id()).map(|id| id.is_some())
 }
 
 /// Explicitly create a new repository. Never re-initializes an existing one.
 pub fn init(spec: &RepoSpec, ctx: &OpContext) -> EngineResult<RepoInfo> {
-    let repo = new_repo(spec, ctx)?;
+    let repo = new_repo(spec, ctx, &CancelPolicy::default())?;
     if guarded(ctx, || repo.config_id())?.is_some() {
         return Err(EngineError::new(
             ErrorCategory::AlreadyInitialized,
@@ -238,7 +246,8 @@ pub fn init(spec: &RepoSpec, ctx: &OpContext) -> EngineResult<RepoInfo> {
 
 /// Open an existing repository for one operation.
 pub fn open(spec: &RepoSpec, ctx: &OpContext) -> EngineResult<OpenRepo> {
-    let repo = new_repo(spec, ctx)?;
+    let cancel_policy = CancelPolicy::default();
+    let repo = new_repo(spec, ctx, &cancel_policy)?;
     if guarded(ctx, || repo.config_id())?.is_none() {
         return Err(EngineError::new(
             ErrorCategory::NotInitialized,
@@ -250,6 +259,7 @@ pub fn open(spec: &RepoSpec, ctx: &OpContext) -> EngineResult<OpenRepo> {
     Ok(OpenRepo {
         repo,
         ctx: ctx.clone(),
+        cancel_policy,
     })
 }
 
@@ -308,6 +318,7 @@ pub fn snapshot_path_components(path: &Path) -> EngineResult<Vec<OsString>> {
 pub struct OpenRepo {
     repo: Repository<OpenStatus>,
     ctx: OpContext,
+    cancel_policy: CancelPolicy,
 }
 
 impl OpenRepo {
@@ -408,6 +419,10 @@ impl OpenRepo {
         }
 
         let ctx = &self.ctx.clone();
+        // Cancelling stops the walk; what was already read still flushes into packs and
+        // the index, so the next backup deduplicates against it. Only the snapshot write
+        // is refused: a cancelled backup never commits a partial snapshot (ADR 0003).
+        self.cancel_policy.keep_data();
         let repo = guarded(ctx, || self.repo.to_indexed_ids())?;
         let result = guarded(ctx, || {
             let src = CancellableSource {

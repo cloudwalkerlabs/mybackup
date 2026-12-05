@@ -132,39 +132,60 @@ fn cancel_before_start_does_nothing() {
     let ctx = OpContext::default();
     ctx.cancel.cancel();
     let e = open(&spec, &OpContext::default()).unwrap();
-    let e = OpenRepo { repo: e.repo, ctx }
-        .backup(&req("s", src.path()))
-        .unwrap_err();
+    let e = OpenRepo {
+        repo: e.repo,
+        ctx,
+        cancel_policy: e.cancel_policy,
+    }
+    .backup(&req("s", src.path()))
+    .unwrap_err();
     assert_eq!(e.category, ErrorCategory::Cancelled);
     assert_eq!(snapshot_count(&spec), 0);
 }
 
 #[test]
-fn cancel_mid_backup_commits_no_snapshot() {
-    let repo = TempDir::new().unwrap();
-    let spec = spec(repo.path());
-    init(&spec, &OpContext::default()).unwrap();
+fn cancel_mid_backup_commits_no_snapshot_but_keeps_data() {
     let src = TempDir::new().unwrap();
     fill(src.path(), 300, 20_000, 1);
 
+    // Baseline: what an uninterrupted backup of the same data uploads.
+    let fresh = TempDir::new().unwrap();
+    let fresh = spec(fresh.path());
+    init(&fresh, &OpContext::default()).unwrap();
+    let full = open(&fresh, &OpContext::default())
+        .unwrap()
+        .backup(&req("s", src.path()))
+        .unwrap();
+
+    let repo = TempDir::new().unwrap();
+    let spec = spec(repo.path());
+    init(&spec, &OpContext::default()).unwrap();
     let ctx = OpContext::default();
     let c = ctx.cancel.clone();
     let hook: Hook = Arc::new(move |i| {
-        if i == 100 {
+        if i == 150 {
             c.cancel();
         }
     });
     let e = backup_hooked(&spec, &ctx, &req("s", src.path()), hook).unwrap_err();
     assert_eq!(e.category, ErrorCategory::Cancelled, "{e}");
     assert_eq!(snapshot_count(&spec), 0, "cancelled backup must not commit");
+    assert!(ctx.progress.snapshot().uploaded_bytes > 0);
     check_ok(&spec, CheckDepth::FullData).expect("repository consistent after cancel");
 
-    // Repository remains usable; packs written before cancel are reused or later pruned.
-    let out = open(&spec, &OpContext::default())
+    // Resume: data read before the cancel was flushed and indexed, so the next backup
+    // uploads only the remainder.
+    let resumed = open(&spec, &OpContext::default())
         .unwrap()
         .backup(&req("s", src.path()))
         .unwrap();
-    assert_eq!(out.item_errors, 0);
+    assert_eq!(resumed.item_errors, 0);
+    assert!(
+        resumed.bytes_added_packed < full.bytes_added_packed * 3 / 4,
+        "resumed {} vs full {}",
+        resumed.bytes_added_packed,
+        full.bytes_added_packed
+    );
     open(&spec, &OpContext::default())
         .unwrap()
         .prune(Duration::ZERO)
