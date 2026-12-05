@@ -64,13 +64,13 @@ head -c 3000000 /dev/urandom >"$work/sources/data/docs/big.bin"
 echo "hello from the smoke test" >"$work/sources/data/docs/hello.txt"
 printf 'caf\xc3\xa9\n' >"$work/sources/data/docs/nested/café.txt"
 ln -s docs/hello.txt "$work/sources/data/link"
-chmod 0640 "$work/sources/data/docs/hello.txt"
 
 sed -e 's|127.0.0.1:8080|backup-manager:8080|' -e 's|scrape_interval: 60s|scrape_interval: 5s|' \
   -e 's|/etc/prometheus/secrets/backup_manager_admin|/run/secrets/admin_password|' \
   "$repo_root/examples/prometheus.yml" >"$work/prometheus/prometheus.yml"
 cp "$repo_root/examples/alerts.yml" "$work/prometheus/alerts.yml"
 chmod -R a+rX "$work/prometheus" "$work/sources"
+chmod 0640 "$work/sources/data/docs/hello.txt"   # restored modes are compared below
 
 cat >"$work/compose.smoke.yaml" <<'EOF'
 services:
@@ -142,8 +142,9 @@ op=$(api POST "/api/v1/repositories/$repo/snapshots/$snapshot/restore" -d '{"tar
 manifest() { (cd "$1" && find . -type f -exec sha256sum {} + | sort -k2; find . -type l -printf '%p -> %l\n' | sort); }
 diff <(manifest "$work/sources/data") <(manifest "$work/restore/smoke/sources/data") ||
   fail "restored files differ"
-[[ $(stat -c %a "$work/restore/smoke/sources/data/docs/hello.txt") == 640 ]] ||
-  fail "file mode not restored"
+modes() { (cd "$1" && find . -printf '%p %m %y\n' | sort); }
+diff <(modes "$work/sources/data") <(modes "$work/restore/smoke/sources/data") ||
+  fail "modes or file types differ"
 echo "restored files match ($(manifest "$work/sources/data" | wc -l) entries)"
 
 step "single-file download"
