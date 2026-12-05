@@ -27,7 +27,7 @@ use crate::recovery::cache::ReadCache;
 use crate::scheduler::{EngineExecutor, Executor, Scheduler};
 use crate::secret;
 use crate::store::{RevisionOrigin, Store, StoreError};
-use crate::{api, health, metrics};
+use crate::{api, health, metrics, web};
 
 /// Request bodies are small JSON documents.
 const MAX_BODY_BYTES: usize = 256 * 1024;
@@ -281,7 +281,7 @@ pub fn router(state: AppState) -> Router {
         .route("/health/live", get(health::live))
         .route("/health/ready", get(health::ready))
         .route("/metrics", get(metrics::handler))
-        .fallback(|| async { ApiError::not_found("endpoint") })
+        .fallback(web::fallback)
         .method_not_allowed_fallback(|| async {
             ApiError::new(
                 StatusCode::METHOD_NOT_ALLOWED,
