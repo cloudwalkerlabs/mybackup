@@ -27,6 +27,8 @@ struct FakeState {
     fail: HashMap<Uuid, VecDeque<JobFailure>>,
     /// Snapshots "committed" per run id, for reconciliation.
     committed: HashMap<Uuid, String>,
+    /// Starts that overlapped an exclusive operation on the same repository.
+    overlaps: usize,
 }
 
 #[derive(Default)]
@@ -58,6 +60,9 @@ impl Fake {
     fn running(&self) -> usize {
         self.s.lock().unwrap().running.len()
     }
+    fn overlaps(&self) -> usize {
+        self.s.lock().unwrap().overlaps
+    }
 }
 
 impl Executor for Fake {
@@ -67,9 +72,17 @@ impl Executor for Fake {
             Job::Init { .. } => (OpKind::Init, None),
             Job::Check { .. } => (OpKind::Check, None),
             Job::Restore { .. } => (OpKind::Restore, None),
+            Job::Forget { .. } => (OpKind::Forget, None),
+            Job::Prune { .. } => (OpKind::Prune, None),
         };
         let repo = input.job.repository().id;
         let mut s = self.s.lock().unwrap();
+        if s.running
+            .iter()
+            .any(|r| r.1 == repo && (kind.is_exclusive() || r.0.is_exclusive()))
+        {
+            s.overlaps += 1;
+        }
         s.running.push((kind, repo, source));
         s.started.push((kind, repo, source, input.attempt));
         let on_repo = s.running.iter().filter(|r| r.1 == repo).count();
@@ -145,6 +158,9 @@ fn repo(name: &str) -> Repository {
         check_cron: None,
         keep_delete: "48h".into(),
         maintenance_overlap: false,
+        check_read_data: false,
+        timezone: "UTC".into(),
+        shared: false,
     }
 }
 
@@ -1031,4 +1047,349 @@ async fn restores_are_limited_run_beside_backups_and_are_never_requeued() {
         OpState::Queued,
         "backups are requeued"
     );
+}
+
+// ---- M4: maintenance -----------------------------------------------------------------------
+
+async fn op_state(store: &Store, id: Uuid) -> OpState {
+    store.operation(id).await.unwrap().unwrap().state
+}
+
+async fn wait_op(store: &Store, id: Uuid) -> Operation {
+    eventually("operation finished", || async {
+        op_state(store, id).await.is_terminal()
+    })
+    .await;
+    store.operation(id).await.unwrap().unwrap()
+}
+
+async fn ops_of(store: &Store, repo: Uuid, kind: OpKind) -> Vec<Operation> {
+    store
+        .operations(&store::OpFilter {
+            repository_id: Some(repo),
+            kind: Some(kind),
+            limit: 100,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+}
+
+fn integrity_error() -> JobFailure {
+    JobFailure::new(category::INTEGRITY, "pack missing")
+}
+
+#[tokio::test]
+async fn maintenance_waits_for_running_work_and_new_work_waits_for_it() {
+    let (a, b) = (repo("a"), repo("b"));
+    let s1 = source("s1", &[&a]);
+    let s2 = source("s2", &[&a]);
+    let s3 = source("s3", &[&b]);
+    let t = setup(ConfigFile {
+        scheduler: limits(8, 2, 4),
+        repositories: vec![a.clone(), b.clone()],
+        sources: vec![s1.clone(), s2.clone(), s3.clone()],
+        ..Default::default()
+    })
+    .await;
+    t.fake.hold(a.id);
+    let _loop = t.sched.start().await.unwrap();
+    let run1 = t
+        .sched
+        .enqueue_manual(s1.id, &[], None)
+        .await
+        .unwrap()
+        .run_id;
+    eventually("backup running", || async { t.fake.running() == 1 }).await;
+    let read = t
+        .sched
+        .acquire_read(a.id, ReadKind::Download)
+        .await
+        .unwrap();
+
+    let queued = t
+        .sched
+        .enqueue_maintenance(a.id, Some(ForgetParams::default()), true, None)
+        .await
+        .unwrap();
+    let (forget, prune) = (queued[0].0, queued[1].0);
+    // While maintenance waits: new backups and reads of the repository wait or are refused
+    // (no starvation), other repositories are unaffected.
+    let run2 = t
+        .sched
+        .enqueue_manual(s2.id, &[], None)
+        .await
+        .unwrap()
+        .run_id;
+    assert!(matches!(
+        t.sched.acquire_read(a.id, ReadKind::Browse).await,
+        Err(ReadRefused::Busy)
+    ));
+    let run3 = t
+        .sched
+        .enqueue_manual(s3.id, &[], None)
+        .await
+        .unwrap()
+        .run_id;
+    assert_eq!(wait_run(&t.store, run3).await.state, RunState::Succeeded);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(op_state(&t.store, forget).await, OpState::Queued);
+
+    t.fake.release(a.id);
+    wait_run(&t.store, run1).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        op_state(&t.store, forget).await,
+        OpState::Queued,
+        "an open download still holds the repository"
+    );
+    drop(read);
+    assert_eq!(wait_op(&t.store, prune).await.state, OpState::Succeeded);
+    assert_eq!(wait_run(&t.store, run2).await.state, RunState::Succeeded);
+    let order: Vec<_> = t
+        .fake
+        .started()
+        .iter()
+        .filter(|x| x.1 == a.id)
+        .map(|x| (x.0, x.2))
+        .collect();
+    assert_eq!(
+        order,
+        vec![
+            (OpKind::Backup, Some(s1.id)),
+            (OpKind::Forget, None),
+            (OpKind::Prune, None),
+            (OpKind::Backup, Some(s2.id)),
+        ]
+    );
+    assert_eq!(t.fake.overlaps(), 0, "nothing overlapped forget or prune");
+}
+
+#[tokio::test]
+async fn destructive_operations_never_overlap() {
+    let a = repo("a");
+    let sources: Vec<Source> = (0..4).map(|i| source(&format!("s{i}"), &[&a])).collect();
+    let t = setup(ConfigFile {
+        scheduler: limits(8, 2, 4),
+        repositories: vec![a.clone()],
+        sources: sources.clone(),
+        ..Default::default()
+    })
+    .await;
+    let _loop = t.sched.start().await.unwrap();
+    let mut last = vec![];
+    for round in 0..3 {
+        for s in &sources {
+            t.sched.enqueue_manual(s.id, &[], None).await.unwrap();
+        }
+        last = t
+            .sched
+            .enqueue_maintenance(a.id, Some(ForgetParams::default()), true, None)
+            .await
+            .unwrap();
+        t.sched
+            .enqueue_repository_op(
+                OpKind::Check,
+                a.id,
+                OpParams {
+                    read_data: round % 2 == 1,
+                    ..Default::default()
+                },
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    for (id, _) in last {
+        wait_op(&t.store, id).await;
+    }
+    eventually("queue drained", || async {
+        t.store.unfinished_counts().await.unwrap().is_empty()
+    })
+    .await;
+    assert_eq!(t.fake.overlaps(), 0);
+    assert!(
+        t.fake
+            .started()
+            .iter()
+            .filter(|x| x.0 == OpKind::Prune)
+            .count()
+            >= 1
+    );
+}
+
+#[tokio::test]
+async fn interrupted_prune_blocks_maintenance_until_a_check_succeeds() {
+    let a = repo("a");
+    let file = ConfigFile {
+        scheduler: limits(4, 2, 2),
+        repositories: vec![a.clone()],
+        ..Default::default()
+    };
+    let t = setup(file.clone()).await;
+    t.fake.hold(a.id);
+    let lp = t.sched.start().await.unwrap();
+    let prune = t
+        .sched
+        .enqueue_maintenance(a.id, None, true, None)
+        .await
+        .unwrap()[0]
+        .0;
+    eventually("prune running", || async { t.fake.running() == 1 }).await;
+    t.sched.shutdown(Duration::from_secs(5)).await;
+    lp.await.unwrap();
+    let p = t.store.operation(prune).await.unwrap().unwrap();
+    assert_eq!(p.state, OpState::Interrupted, "a prune is never requeued");
+    let checks = ops_of(&t.store, a.id, OpKind::Check).await;
+    assert_eq!(checks.len(), 1, "a check was queued");
+    assert_eq!(checks[0].params.reason.as_deref(), Some("prune_unfinished"));
+
+    // Next start: maintenance is refused until the check succeeded.
+    t.fake.release(a.id);
+    let again = scheduler_on(&t.store, file, t._dir.path(), t.fake.clone());
+    assert!(matches!(
+        again
+            .enqueue_maintenance(a.id, Some(ForgetParams::default()), false, None)
+            .await,
+        Err(SchedulerError::MaintenanceBlocked(_))
+    ));
+    let _loop = again.start().await.unwrap();
+    assert_eq!(
+        wait_op(&t.store, checks[0].id).await.state,
+        OpState::Succeeded
+    );
+    let ok = again
+        .enqueue_maintenance(a.id, Some(ForgetParams::default()), true, None)
+        .await
+        .unwrap();
+    for (id, _) in ok {
+        assert_eq!(wait_op(&t.store, id).await.state, OpState::Succeeded);
+    }
+}
+
+#[tokio::test]
+async fn failed_check_refuses_queued_maintenance() {
+    let a = repo("a");
+    let t = setup(ConfigFile {
+        scheduler: limits(4, 2, 2),
+        repositories: vec![a.clone()],
+        ..Default::default()
+    })
+    .await;
+    t.fake.fail(a.id, integrity_error());
+    let _loop = t.sched.start().await.unwrap();
+    let (check, _) = t
+        .sched
+        .enqueue_repository_op(OpKind::Check, a.id, OpParams::default(), None)
+        .await
+        .unwrap();
+    // Queued behind the check, as a scheduled maintenance would be.
+    let (forget, _) = t
+        .sched
+        .enqueue_repository_op(
+            OpKind::Forget,
+            a.id,
+            OpParams {
+                forget: Some(ForgetParams::default()),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(wait_op(&t.store, check).await.state, OpState::Failed);
+    let f = wait_op(&t.store, forget).await;
+    assert_eq!(f.state, OpState::Failed);
+    assert_eq!(
+        f.error.unwrap().category,
+        category::MAINTENANCE_BLOCKED,
+        "refused without running"
+    );
+    assert!(t.fake.started().iter().all(|x| x.0 != OpKind::Forget));
+    // A shared repository refuses prune up front.
+    let mut cfg = t.sched.0.config.current().file.clone();
+    cfg.repositories[0].shared = true;
+    let shared = scheduler_on(&t.store, cfg, t._dir.path(), t.fake.clone());
+    assert!(matches!(
+        shared.enqueue_maintenance(a.id, None, true, None).await,
+        Err(SchedulerError::RepositoryShared)
+    ));
+}
+
+#[tokio::test]
+async fn repository_schedules_queue_maintenance_and_checks_once() {
+    let mut a = repo("a");
+    a.timezone = "Australia/Melbourne".into(); // UTC+11 in March
+    a.maintenance_cron = Some("0 3 * * *".into());
+    a.check_cron = Some("30 3 * * *".into());
+    a.check_read_data = true;
+    let file = ConfigFile {
+        scheduler: limits(4, 2, 2),
+        repositories: vec![a.clone()],
+        ..Default::default()
+    };
+    let t = setup(file.clone()).await;
+    let at = |s: &str| s.parse::<Timestamp>().unwrap();
+    let count = |kind| {
+        let store = t.store.clone();
+        async move { ops_of(&store, a.id, kind).await.len() }
+    };
+
+    t.sched
+        .schedule_due(at("2026-03-01T15:00:00Z"))
+        .await
+        .unwrap();
+    assert_eq!(count(OpKind::Forget).await, 0, "no backfill");
+    t.sched
+        .schedule_due(at("2026-03-01T16:00:01Z"))
+        .await
+        .unwrap();
+    t.sched
+        .schedule_due(at("2026-03-01T16:00:02Z"))
+        .await
+        .unwrap();
+    let forget = ops_of(&t.store, a.id, OpKind::Forget).await;
+    assert_eq!(forget.len(), 1);
+    assert_eq!(
+        forget[0].params.scheduled_for.as_deref(),
+        Some("2026-03-01T16:00:00.000000Z"),
+        "03:00 in Melbourne"
+    );
+    assert_eq!(
+        forget[0].params.forget,
+        Some(ForgetParams::default()),
+        "unattended: the policy at run time"
+    );
+    assert_eq!(count(OpKind::Prune).await, 1);
+    assert_eq!(count(OpKind::Check).await, 0);
+
+    // Restart: the same instant is not handled twice.
+    let again = scheduler_on(&t.store, file, t._dir.path(), t.fake.clone());
+    again
+        .schedule_due(at("2026-03-01T16:00:03Z"))
+        .await
+        .unwrap();
+    assert_eq!(count(OpKind::Forget).await, 1);
+    again
+        .schedule_due(at("2026-03-01T16:31:00Z"))
+        .await
+        .unwrap();
+    let checks = ops_of(&t.store, a.id, OpKind::Check).await;
+    assert_eq!(checks.len(), 1);
+    assert!(checks[0].params.read_data);
+
+    // Days later with everything still queued: coalesced, schedules move on.
+    again
+        .schedule_due(at("2026-03-05T17:00:00Z"))
+        .await
+        .unwrap();
+    assert_eq!(count(OpKind::Forget).await, 1);
+    assert_eq!(count(OpKind::Check).await, 1);
+    let (_, _, last) = t
+        .store
+        .repository_schedule_state(a.id, RepoSchedule::Maintenance)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(last, "2026-03-05T16:00:00.000000Z");
 }
