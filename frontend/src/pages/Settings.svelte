@@ -75,7 +75,7 @@
         <dd>
           {info.auth_mode === 'basic'
             ? 'Administrator password (HTTP Basic)'
-            : 'Disabled — insecure mode'}
+            : 'Disabled (no password)'}
         </dd>
         <dt>Configuration</dt>
         <dd>{info.config_read_only ? 'Read-only (managed as code)' : 'Editable here'}</dd>
