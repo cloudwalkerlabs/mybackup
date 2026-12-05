@@ -43,7 +43,6 @@
 
 <article class="card source" aria-labelledby="src-{source.id}">
   <h2 id="src-{source.id}"><a href="/sources/{source.id}">{source.name}</a></h2>
-  <p class="paths mono small">{source.paths.join(', ')}</p>
 
   {#if dests.length}
     <ul class="dests" aria-label="Repositories">
@@ -100,9 +99,6 @@
     <a class="button" href="/browse?source={source.id}" aria-label="Browse backups of {source.name}"
       >Browse backups</a
     >
-    <a class="button" href="/sources/{source.id}" aria-label="Settings of {source.name}"
-      >{app.readOnly ? 'Details' : 'Settings'}</a
-    >
   </div>
 </article>
 
@@ -121,11 +117,6 @@
     text-decoration: underline;
   }
 
-  .paths {
-    margin: 0.25rem 0 0.75rem;
-    color: var(--muted);
-  }
-
   .stats {
     display: flex;
     flex-wrap: wrap;
@@ -134,10 +125,14 @@
     margin-top: 0.2rem;
   }
 
+  progress {
+    margin-top: 0.4rem;
+  }
+
   .dests {
     list-style: none;
     padding: 0;
-    margin: 0 0 0.75rem;
+    margin: 0.5rem 0 0.75rem;
     border: 1px solid var(--border);
     border-radius: 6px;
   }

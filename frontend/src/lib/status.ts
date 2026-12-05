@@ -14,7 +14,7 @@ export const BACKEND_LABEL: Record<Schemas['BackendKind'], { short: string; long
 export const REPO_STATUS: Record<Status, { label: string; tone: Tone }> = {
   healthy: { label: 'Healthy', tone: 'ok' },
   degraded: { label: 'Needs attention', tone: 'warn' },
-  unprotected: { label: 'Unprotected', tone: 'bad' },
+  unprotected: { label: 'Not backed up', tone: 'bad' },
   unavailable: { label: 'Unreachable', tone: 'bad' },
   unknown: { label: 'Not checked yet', tone: 'muted' },
   disabled: { label: 'Disabled', tone: 'muted' },

@@ -105,12 +105,12 @@
   }
 </script>
 
-<svelte:head><title>Protect a folder · Backups</title></svelte:head>
+<svelte:head><title>Back up a folder · Backups</title></svelte:head>
 
 <div class="page-head">
   <div>
     <p class="small muted"><a href="/">Sources</a> /</p>
-    <h1>Protect a folder</h1>
+    <h1>Back up a folder</h1>
   </div>
 </div>
 
@@ -152,9 +152,7 @@
         <span class="hint">Glob patterns, one per line.</span>
       </div>
     {:else if step === 1}
-      <p>
-        Choose where copies are kept. Two copies in different places protect against more failures.
-      </p>
+      <p>Choose where copies are kept. Two copies in different places survive more failures.</p>
       {#if repos.length}
         <fieldset>
           <legend>Repositories</legend>
@@ -241,7 +239,7 @@
       {#if step < STEPS.length - 1}
         <button class="primary" onclick={() => go(step + 1)} disabled={adding}>Next</button>
       {:else}
-        <button class="primary" onclick={save} disabled={busy}>Save and protect</button>
+        <button class="primary" onclick={save} disabled={busy}>Save and back up</button>
       {/if}
       <a class="button" href="/">Cancel</a>
     </div>

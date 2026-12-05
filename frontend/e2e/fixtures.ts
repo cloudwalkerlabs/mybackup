@@ -36,3 +36,12 @@ export async function expectAccessible(page: Page) {
     [],
   );
 }
+
+/** From the Sources page, open a source's Settings tab. */
+export async function openSettings(page: Page, name: string) {
+  await page.getByRole('link', { name, exact: true }).click();
+  await page
+    .getByRole('navigation', { name: 'Source sections' })
+    .getByRole('link', { name: 'Settings' })
+    .click();
+}

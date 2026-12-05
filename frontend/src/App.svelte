@@ -58,12 +58,6 @@
 
 <a class="skip-link" href="#main">Skip to content</a>
 
-{#if app.info.data?.auth_mode === 'insecure'}
-  <div class="banner bad" role="alert">
-    Authentication is disabled (insecure mode). Anyone who can reach this server can read and
-    restore all backups.
-  </div>
-{/if}
 {#if app.info.data?.config_read_only}
   <div class="banner info">
     Configuration is managed outside this interface (read-only mode); editing is disabled.
@@ -93,7 +87,7 @@
   {:else if route.name === 'source-new'}
     <NewSource />
   {:else if route.name === 'source'}
-    {#key route.params.id}<SourceDetail id={route.params.id!} />{/key}
+    {#key route.params.id}<SourceDetail id={route.params.id!} query={route.query} />{/key}
   {:else if route.name === 'activity'}
     <Activity />
   {:else if route.name === 'repositories'}

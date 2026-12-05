@@ -19,12 +19,21 @@
   import { backUpNow } from '../lib/actions';
   import { app } from '../lib/app.svelte';
   import { live } from '../lib/events.svelte';
-  import { describeCron, describeRetention, duration } from '../lib/format';
+  import { describeCron, describeRetention } from '../lib/format';
   import { Loader, toApiError } from '../lib/load.svelte';
   import { navigate } from '../lib/router.svelte';
-  import { OP_STATE, backupStatus, explainCategory } from '../lib/status';
+  import { backupStatus, explainCategory } from '../lib/status';
 
-  let { id }: { id: string } = $props();
+  let { id, query }: { id: string; query: URLSearchParams } = $props();
+
+  const TABS = [
+    { key: 'overview', label: 'Overview' },
+    { key: 'history', label: 'History' },
+    { key: 'settings', label: 'Settings' },
+  ] as const;
+  type Tab = (typeof TABS)[number]['key'];
+  const tab = $derived<Tab>(TABS.find((t) => t.key === query.get('tab'))?.key ?? 'overview');
+  const tabHref = (t: Tab) => (t === 'overview' ? `/sources/${id}` : `/sources/${id}?tab=${t}`);
 
   const source = new Loader(() => request<Source>('GET', `/sources/${id}`));
   const health = new Loader(() => get<SourceHealth>(`/sources/${id}/health`, { accept: [503] }));
@@ -104,6 +113,7 @@
     <div>
       <p class="small muted"><a href="/">Sources</a> /</p>
       <h1>{src.name}</h1>
+      <p class="mono small muted paths">{src.paths.join(', ')}</p>
     </div>
     <div class="row">
       <button
@@ -115,152 +125,164 @@
     </div>
   </div>
 
+  <nav class="tabs" aria-label="Source sections">
+    {#each TABS as t (t.key)}
+      <a href={tabHref(t.key)} aria-current={tab === t.key ? 'page' : undefined}>{t.label}</a>
+    {/each}
+  </nav>
+
   {#if message}<div class="notice info" role="status">{message}</div>{/if}
   <ErrorBox error={actionError} />
 
-  <p class="mono small muted">{src.paths.join(', ')}</p>
-
-  <section aria-labelledby="source-repositories">
-    <div class="row spread">
+  {#if tab === 'overview'}
+    <section aria-labelledby="source-repositories">
       <h2 id="source-repositories">Repositories</h2>
-      {#if !app.readOnly && unusedRepos.length}
-        <button onclick={() => (editing = 'new')}>Add destination</button>
-      {:else if !app.readOnly}
-        <a class="button" href="/repositories/new?for={id}">Add a repository</a>
+      {#if !src.destinations?.length}
+        <div class="card empty">
+          <p>No copies are configured, so nothing is being backed up.</p>
+          {#if !app.readOnly}
+            <a class="button" href={tabHref('settings')}>Add a copy</a>
+          {/if}
+        </div>
+      {:else}
+        <ul class="card flush copies" aria-label="Repositories">
+          {#each src.destinations as d (d.repository_id)}
+            {@const dh = h?.destinations.find((x) => x.repository_id === d.repository_id)}
+            {@const failed =
+              dh?.last_attempt_state && ['failed', 'interrupted'].includes(dh.last_attempt_state)}
+            <li>
+              <div class="row spread">
+                <a href="/repositories/{d.repository_id}">{app.repoName(d.repository_id)}</a>
+                {#if dh}
+                  {@const badge = backupStatus(dh)}
+                  <Badge tone={badge.tone} label={badge.label} />
+                {/if}
+              </div>
+              <div class="small muted">
+                Last backed up <Time at={dh?.last_success_at} />
+                {#if dh?.next_due_at}
+                  · Next <Time at={dh.next_due_at} />
+                {/if}
+              </div>
+              <div class="small muted">{describeCron(d.cron)}</div>
+              {#if failed && !dh?.active}
+                <div class="row spread failure">
+                  <span class="small">
+                    Last attempt failed <Time at={dh.last_attempt_at} />.
+                    {explainCategory(dh.last_error_category)}
+                  </span>
+                  <button
+                    disabled={src.enabled === false || d.enabled === false}
+                    onclick={() => act(() => backUpNow(id, [d.repository_id]))}
+                    aria-label="Back up to {app.repoName(d.repository_id)} again">Try again</button
+                  >
+                </div>
+              {/if}
+            </li>
+          {/each}
+        </ul>
       {/if}
-    </div>
-    {#if !src.destinations?.length}
-      <div class="card empty">
-        <p>This source has no destinations, so nothing is being backed up.</p>
-      </div>
-    {:else}
-      <div class="card flush">
-        <table class="responsive">
-          <thead>
-            <tr>
-              <th>Repository</th>
-              <th>Schedule</th>
-              <th>Status</th>
-              <th>Last copy</th>
-              <th>Last attempt</th>
-              <th>Keeps</th>
-              <th><span class="visually-hidden">Actions</span></th>
-            </tr>
-          </thead>
-          <tbody>
-            {#each src.destinations as d (d.repository_id)}
-              {@const dh = h?.destinations.find((x) => x.repository_id === d.repository_id)}
-              <tr>
-                <td data-label="Repository">
-                  <a href="/repositories/{d.repository_id}">{app.repoName(d.repository_id)}</a>
-                </td>
-                <td data-label="Schedule" class="small">
-                  {describeCron(d.cron)}
-                </td>
-                <td data-label="Status">
-                  {#if dh}
-                    {@const badge = backupStatus(dh)}
-                    <Badge tone={badge.tone} label={badge.label} />
-                  {/if}
-                </td>
-                <td data-label="Last copy">
-                  <Time at={dh?.last_success_at} />
-                  {#if dh?.max_backup_age_seconds}
-                    <div class="small muted">
-                      expected every {duration(dh.max_backup_age_seconds)}
-                    </div>
-                  {/if}
-                </td>
-                <td data-label="Last attempt">
-                  {#if dh?.last_attempt_state}
-                    <Badge
-                      tone={OP_STATE[dh.last_attempt_state].tone}
-                      label={OP_STATE[dh.last_attempt_state].label}
-                    />
-                    <Time at={dh.last_attempt_at} />
-                    {#if dh.last_error_category && dh.last_attempt_state !== 'succeeded'}
-                      <div class="small">{explainCategory(dh.last_error_category)}</div>
-                    {/if}
-                  {:else}
-                    <span class="muted">none</span>
-                  {/if}
-                </td>
-                <td data-label="Keeps" class="small">
-                  {describeRetention(d.retention)}
-                </td>
-                <td data-label="">
-                  <div class="row">
-                    <button
-                      disabled={src.enabled === false || d.enabled === false}
-                      onclick={() => act(() => backUpNow(id, [d.repository_id]))}
-                      aria-label="Back up to {app.repoName(d.repository_id)} only">Back up</button
-                    >
-                    {#if !app.readOnly}
-                      <button
-                        onclick={() => (editing = d)}
-                        aria-label="Edit destination {app.repoName(d.repository_id)}">Edit</button
-                      >
-                      <button
-                        class="danger"
-                        onclick={() => {
-                          confirmRemoveDest = d;
-                          removeDestOpen = true;
-                        }}
-                        aria-label="Remove destination {app.repoName(d.repository_id)}"
-                        >Remove</button
-                      >
-                    {/if}
-                  </div>
-                </td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
-      </div>
-    {/if}
-  </section>
-
-  {#if editing}
-    <DestinationEditor
-      sourceId={id}
-      destination={editing === 'new' ? null : editing}
-      repositories={editing === 'new' ? unusedRepos : (app.repositories.data ?? [])}
-      ifMatch={etag}
-      onclose={(saved) => {
-        editing = null;
-        if (saved) changed();
-      }}
-    />
-  {/if}
-
-  <section aria-labelledby="runs">
-    <h2 id="runs">Recent runs</h2>
-    <ErrorBox error={runs.error} />
-    {#if runs.data}
-      <RunList runs={runs.data} sourceId={id} />
-    {:else}
-      <Loading />
-    {/if}
-  </section>
-
-  <section aria-labelledby="settings">
-    <h2 id="settings">Settings</h2>
-    <div class="card">
-      <SourceForm source={src} ifMatch={etag} onsaved={changed} />
-    </div>
-  </section>
-
-  {#if !app.readOnly}
-    <section aria-labelledby="danger">
-      <h2 id="danger">Remove</h2>
+    </section>
+  {:else if tab === 'history'}
+    <section aria-label="Backup history">
+      <ErrorBox error={runs.error} />
+      {#if runs.data}
+        <RunList runs={runs.data} sourceId={id} />
+      {:else}
+        <Loading />
+      {/if}
+    </section>
+  {:else}
+    <section aria-labelledby="general">
+      <h2 id="general">Source settings</h2>
       <div class="card">
-        <p>
-          Removing this source stops its backups. Snapshots already stored in the repositories are
-          kept and stay browsable from the repository pages.
-        </p>
-        <button class="danger" onclick={() => (confirmDelete = true)}>Remove source…</button>
+        <SourceForm source={src} ifMatch={etag} onsaved={changed} />
       </div>
     </section>
+
+    <section aria-labelledby="dest">
+      <div class="row spread">
+        <h2 id="dest">Repositories</h2>
+        {#if !app.readOnly && unusedRepos.length}
+          <button onclick={() => (editing = 'new')}>Add destination</button>
+        {:else if !app.readOnly}
+          <a class="button" href="/repositories/new?for={id}">Add a repository</a>
+        {/if}
+      </div>
+      {#if !src.destinations?.length}
+        <div class="card empty"><p>No copies yet.</p></div>
+      {:else}
+        <div class="card flush">
+          <table class="responsive">
+            <thead>
+              <tr>
+                <th>Repository</th>
+                <th>Schedule</th>
+                <th>Keeps</th>
+                <th><span class="visually-hidden">Actions</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              {#each src.destinations as d (d.repository_id)}
+                <tr>
+                  <td data-label="Repository">
+                    <a href="/repositories/{d.repository_id}">{app.repoName(d.repository_id)}</a>
+                    {#if d.enabled === false}<Badge tone="muted" label="Disabled" />{/if}
+                  </td>
+                  <td data-label="Schedule" class="small">{describeCron(d.cron)}</td>
+                  <td data-label="Keeps" class="small">{describeRetention(d.retention)}</td>
+                  <td data-label="">
+                    {#if !app.readOnly}
+                      <div class="row">
+                        <button
+                          onclick={() => (editing = d)}
+                          aria-label="Edit destination {app.repoName(d.repository_id)}">Edit</button
+                        >
+                        <button
+                          class="danger"
+                          onclick={() => {
+                            confirmRemoveDest = d;
+                            removeDestOpen = true;
+                          }}
+                          aria-label="Remove destination {app.repoName(d.repository_id)}"
+                          >Remove</button
+                        >
+                      </div>
+                    {/if}
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {/if}
+    </section>
+
+    {#if editing}
+      <DestinationEditor
+        sourceId={id}
+        destination={editing === 'new' ? null : editing}
+        repositories={editing === 'new' ? unusedRepos : (app.repositories.data ?? [])}
+        ifMatch={etag}
+        onclose={(saved) => {
+          editing = null;
+          if (saved) changed();
+        }}
+      />
+    {/if}
+
+    {#if !app.readOnly}
+      <section aria-labelledby="danger">
+        <h2 id="danger">Remove</h2>
+        <div class="card">
+          <p>
+            Removing this source stops its backups. Snapshots already stored in the repositories are
+            kept and stay browsable from the repository pages.
+          </p>
+          <button class="danger" onclick={() => (confirmDelete = true)}>Remove source…</button>
+        </div>
+      </section>
+    {/if}
   {/if}
 
   <Confirm
@@ -284,3 +306,27 @@
     <p>Existing snapshots in that repository are kept but no longer cleaned up automatically.</p>
   </Confirm>
 {/if}
+
+<style>
+  .paths {
+    margin: 0.25rem 0 0;
+  }
+
+  .copies {
+    list-style: none;
+    margin: 0;
+  }
+
+  .copies li {
+    padding: 0.75rem 1rem;
+  }
+
+  .copies li + li {
+    border-top: 1px solid var(--border);
+  }
+
+  .failure {
+    margin-top: 0.5rem;
+    color: var(--bad);
+  }
+</style>

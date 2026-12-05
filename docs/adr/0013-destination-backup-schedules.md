@@ -23,7 +23,8 @@ their selected repositories.
 
 The home page shows the latest outcome, successful backup time, logical size scanned
 when recorded, and next scheduled time per repository. The health API and metrics
-continue to expose aggregate status for monitoring.
+continue to expose aggregate status for monitoring. This supersedes the aggregate display
+described in ADR 0011. The source page keeps its Overview, History, and Settings tabs.
 
 ## Consequences
 

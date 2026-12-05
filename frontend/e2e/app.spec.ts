@@ -1,23 +1,23 @@
 // End-to-end: every user requirement through the UI against the real API (PLAN.md §14 M5).
 import fs from 'node:fs';
 import path from 'node:path';
-import { data, dir, expect, expectAccessible, test } from './fixtures';
+import { data, dir, expect, expectAccessible, openSettings, test } from './fixtures';
 
 test.describe.configure({ mode: 'serial' });
 
 test('empty state explains what to do and is accessible', async ({ page }) => {
   await page.goto('/');
-  await expect(page.getByRole('heading', { name: 'Nothing is protected yet' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Nothing is backed up yet' })).toBeVisible();
   await expectAccessible(page);
   await page.getByRole('link', { name: 'Repositories' }).click();
   await expect(page.getByRole('heading', { name: 'No repositories yet' })).toBeVisible();
 });
 
-test('wizard: protect a folder with a new repository and run the first backup', async ({
+test('wizard: back up a folder with a new repository and run the first backup', async ({
   page,
 }) => {
   await page.goto('/');
-  await page.getByRole('link', { name: 'Protect a folder' }).first().click();
+  await page.getByRole('link', { name: 'Back up a folder' }).first().click();
 
   // Step 1: validation happens before moving on.
   await page.getByRole('button', { name: 'Next' }).click();
@@ -53,19 +53,14 @@ test('wizard: protect a folder with a new repository and run the first backup', 
 
   // Step 4: review and save.
   await expect(page.getByText('Keep 10 daily, 4 weekly, 6 monthly')).toBeVisible();
-  await page.getByRole('button', { name: 'Save and protect' }).click();
+  await page.getByRole('button', { name: 'Save and back up' }).click();
 
   await expect(page.getByRole('heading', { level: 1, name: 'Documents' })).toBeVisible();
-  // The repository is created, then the backup runs: the source becomes protected.
-  await expect(
-    page
-      .getByRole('row', { name: /Local disk/ })
-      .getByText('Succeeded')
-      .first(),
-  ).toBeVisible({
-    timeout: 45_000,
-  });
-  await expect(page.getByRole('table').first()).toContainText('Local disk');
+  const localBackup = page
+    .getByRole('list', { name: 'Repositories', exact: true })
+    .getByRole('listitem')
+    .filter({ hasText: 'Local disk' });
+  await expect(localBackup).toContainText('Succeeded', { timeout: 45_000 });
 
   // The password value is stored by the server, not in the config file.
   const config = fs.readFileSync(path.join(dir, 'state/config.toml'), 'utf8');
@@ -87,7 +82,7 @@ test('repositories show independent schedules and outcomes, and only failures re
   await expect(page.getByRole('heading', { level: 1, name: 'Offsite' })).toBeVisible();
 
   await page.goto('/');
-  await page.getByRole('link', { name: 'Settings of Documents' }).click();
+  await openSettings(page, 'Documents');
   await page.getByRole('button', { name: 'Add destination' }).click();
   const dialog = page.getByRole('dialog', { name: 'Add destination' });
   await dialog.getByLabel('Repository').selectOption({ label: 'Offsite' });
@@ -108,7 +103,12 @@ test('repositories show independent schedules and outcomes, and only failures re
   await expect(local).toContainText('Daily at 03:15');
 
   await page.getByRole('button', { name: 'Back up now' }).click();
-  await expect(offsite.getByText('Failed', { exact: true }).first()).toBeVisible({
+  await page.getByRole('link', { name: 'Overview' }).click();
+  const offsiteOverview = page
+    .getByRole('list', { name: 'Repositories', exact: true })
+    .getByRole('listitem')
+    .filter({ hasText: 'Offsite' });
+  await expect(offsiteOverview.getByText('Failed', { exact: true })).toBeVisible({
     timeout: 45_000,
   });
   await expect(page.getByText('has not been set up yet').first()).toBeVisible();
@@ -137,15 +137,14 @@ test('repositories show independent schedules and outcomes, and only failures re
   ).toBeVisible({ timeout: 30_000 });
 
   await page.goto('/');
-  await page.getByRole('link', { name: 'Settings of Documents' }).click();
+  await page.getByRole('link', { name: 'Documents', exact: true }).click();
+  await page.getByRole('link', { name: 'History' }).click();
   await page.getByRole('button', { name: 'Retry failed' }).first().click();
   await expect(page.getByText('Retrying 1 failed copy.')).toBeVisible();
-  await expect(offsite.getByText('Succeeded', { exact: true }).first()).toBeVisible({
-    timeout: 45_000,
-  });
   // The retry run only touched the failed destination.
-  const latest = page.getByRole('table').nth(1).getByRole('row').nth(1);
+  const latest = page.getByRole('table').first().getByRole('row').nth(1);
   await expect(latest).toContainText('Offsite');
+  await expect(latest).toContainText('Succeeded', { timeout: 45_000 });
   await expect(latest).not.toContainText('Local disk');
 });
 
@@ -277,7 +276,7 @@ test('settings: server info, reload and audit trail', async ({ page }) => {
 
 test('edits are validated by the API and shown next to the field', async ({ page }) => {
   await page.goto('/');
-  await page.getByRole('link', { name: 'Settings of Documents' }).click();
+  await openSettings(page, 'Documents');
   await page.getByLabel('Time zone').fill('Mars/Olympus');
   await page.getByRole('button', { name: 'Save settings' }).click();
   await expect(page.getByText('unknown IANA time zone').first()).toBeVisible();

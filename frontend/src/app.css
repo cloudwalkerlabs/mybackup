@@ -202,11 +202,6 @@ code,
   font-weight: 500;
 }
 
-.banner.bad {
-  background: var(--bad-bg);
-  color: var(--bad);
-}
-
 .banner.info {
   background: var(--info-bg);
   color: var(--info);
@@ -596,4 +591,32 @@ ol.steps li[aria-current='step'] {
 .loading {
   color: var(--muted);
   padding: 1rem 0;
+}
+
+/* Section tabs (links, so each section has its own URL). */
+.tabs {
+  display: flex;
+  gap: 0.25rem;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 1.25rem;
+  overflow-x: auto;
+}
+
+.tabs a {
+  padding: 0.5rem 0.9rem;
+  color: var(--muted);
+  text-decoration: none;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  white-space: nowrap;
+}
+
+.tabs a:hover {
+  color: var(--text);
+}
+
+.tabs a[aria-current='page'] {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
 }

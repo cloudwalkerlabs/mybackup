@@ -30,7 +30,7 @@
 <div class="page-head">
   <h1>Sources</h1>
   {#if !app.readOnly}
-    <a class="button primary" href="/sources/new">Protect a folder</a>
+    <a class="button primary" href="/sources/new">Back up a folder</a>
   {/if}
 </div>
 
@@ -46,12 +46,12 @@
   <Loading />
 {:else if sources.data.length === 0}
   <div class="card empty">
-    <h2>Nothing is protected yet</h2>
+    <h2>Nothing is backed up yet</h2>
     <p>
       Choose folders on this server and where to keep copies of them. You can keep several copies,
       for example one on a local disk and one offsite.
     </p>
-    {#if !app.readOnly}<a class="button primary" href="/sources/new">Protect a folder</a>{/if}
+    {#if !app.readOnly}<a class="button primary" href="/sources/new">Back up a folder</a>{/if}
   </div>
 {:else}
   <div class="grid">

@@ -154,22 +154,22 @@ maintenance cannot starve ✅. Optional overlap stays out of v1 (ADR 0002). Deci
 
 Gate (PLAN.md §14): all user requirements achievable without CLI ✅ · UI uses the public API
 only ✅ · per-repository backup outcomes and schedules ✅ · keyboard/mobile usability and browser E2E
-tested ✅. Decisions: [ADR 0009](adr/0009-web-frontend.md), [ADR 0013](adr/0013-destination-backup-schedules.md).
+tested ✅. Decisions: [ADR 0009](adr/0009-web-frontend.md), [ADR 0011](adr/0011-ui-wording-and-source-page.md), [ADR 0013](adr/0013-destination-backup-schedules.md).
 
 | Item | Result | Evidence |
 |---|---|---|
 | Embedded single binary | ✅ `build.rs` embeds `frontend/dist`; placeholder without a built UI; `BACKUP_MANAGER_REQUIRE_UI=1` in CI | `tests/web.rs`, CI musl smoke |
 | Served securely | ✅ same auth as the API (browser Basic prompt), strict CSP without inline code, JSON 404s kept for API paths | `ui_is_served_behind_auth_with_a_strict_csp`, e2e CSP check |
 | Sources (default page) | ✅ compact repository rows with latest outcome, last success, scanned size, next backup and active progress | `repositories show independent schedules and outcomes…` |
-| Source detail | ✅ copies table, back up one copy, recent runs, cancel, retry only failed copies, repository schedule overrides, settings, add/edit/remove destinations, remove source (data kept) | same |
-| New source wizard | ✅ folders → repositories (create inline, incl. password entry) → a schedule and retention policy for each repository → review → save and first backup | `wizard: protect a folder…` |
+| Source detail | ✅ Overview with repository schedules and results, History with recent runs and failed-copy retries, Settings with source and repository controls | same |
+| New source wizard | ✅ folders → repositories (create inline, incl. password entry) → a schedule and retention policy for each repository → review → save and first backup | `wizard: back up a folder…` |
 | Secrets without a shell | ✅ `{"value": …}` stored 0600 under `<state>/secrets/`, never returned | `repository_secrets_given_as_values_are_stored_privately` |
 | Activity | ✅ human-language titles and failures, wait reasons, live progress (SSE), cancel, retry, raw details on demand, filters | `activity lists operations…` |
 | Repositories | ✅ status, credentials status (no values), identity, used by, test, set up (init), check, cleanup preview and approval, history, settings | `repository cleanup preview…` |
 | Snapshot browser | ✅ repository and snapshot pickers, breadcrumbs (lossless for non-UTF-8), lazy paged tree, downloads, selection for restore, browser history | `browse a snapshot…` |
 | Restore wizard | ✅ target below the restore root, conflict policy, preview, confirm, progress, result, refusal when files exist | same |
 | Settings | ✅ version, auth and read-only modes, restore root, scheduler, config reload, audit trail, monitoring links | `settings: server info…` |
-| Insecure / read-only modes | ✅ prominent banners; editing hidden or disabled | `App.svelte` |
+| Insecure / read-only modes | ✅ read-only banner, editing hidden or disabled; insecure mode shown in Settings only (ADR 0011) | `App.svelte` |
 | Accessibility | ✅ axe (WCAG 2.1 A/AA) on every page, skip link, focus moves to new pages and wizard steps, native dialogs, text with every status colour | e2e |
 | Mobile | ✅ phone viewport: no horizontal overflow, tables collapse to labelled rows | `e2e/mobile.spec.ts` |
 | CI | ✅ API types drift, ESLint + Prettier, svelte-check, Vitest, build, Playwright (Chromium) against the real binary | `.github/workflows/ci.yml` |
