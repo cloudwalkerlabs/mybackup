@@ -19,7 +19,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustic_core::jiff::{Span, Timestamp, Zoned};
+use jiff::{Span, Timestamp, Zoned};
 use rustic_core::repofile::{Node, NodeType, SnapshotFile};
 use rustic_core::{
     BackupOptions, CheckOptions, ConfigOptions, Credentials, IndexedFullStatus, KeepOptions,
@@ -212,10 +212,12 @@ fn check_cancel(ctx: &OpContext) -> EngineResult<()> {
     }
 }
 
-/// Returns the repository id if a repository exists at the location, without a password.
-pub fn probe(spec: &RepoSpec, ctx: &OpContext) -> EngineResult<Option<String>> {
+/// Whether a repository config exists at the location. Needs no password, and therefore
+/// cannot reveal the repository identity: the id lives inside the encrypted config file
+/// (`config_id()` is only the storage id of that file). Use [`open`] + [`OpenRepo::info`].
+pub fn probe(spec: &RepoSpec, ctx: &OpContext) -> EngineResult<bool> {
     let repo = new_repo(spec, ctx)?;
-    guarded(ctx, || repo.config_id()).map(|id| id.map(|id| id.to_hex().to_string()))
+    guarded(ctx, || repo.config_id()).map(|id| id.is_some())
 }
 
 /// Explicitly create a new repository. Never re-initializes an existing one.
@@ -433,7 +435,7 @@ impl OpenRepo {
         keep.keep_weekly = to_i32(retention.weekly);
         keep.keep_monthly = to_i32(retention.monthly);
         keep.keep_yearly = to_i32(retention.yearly);
-        let now = Zoned::new(now, rustic_core::jiff::tz::TimeZone::UTC);
+        let now = Zoned::new(now, jiff::tz::TimeZone::UTC);
         let decisions = guarded(&self.ctx, || keep.apply(snaps, &now))?;
         let out: Vec<ForgetDecision> = decisions
             .into_iter()

@@ -232,6 +232,7 @@ dependencies = [
  "bytes",
  "clap",
  "hex",
+ "jiff 0.2.46",
  "rand 0.9.5",
  "rustic_backend",
  "rustic_core",
