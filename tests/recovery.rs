@@ -584,8 +584,21 @@ async fn reads_are_refused_during_a_check_and_resume_after_it() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
-    let (s, _) = t.h.get(&t.snap("/tree")).await;
-    assert_eq!(s, StatusCode::OK, "reads resume after the check");
+    // The operation is recorded as finished just before its worker slot is released, so a
+    // read can still be refused (with `retry-after`) for a moment: retry as a client would.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let (s, _) = t.h.get(&t.snap("/tree")).await;
+        if s == StatusCode::OK {
+            break;
+        }
+        assert_eq!(s, StatusCode::CONFLICT, "reads resume after the check");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "reads resume after the check"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
 }
 
 #[tokio::test]
