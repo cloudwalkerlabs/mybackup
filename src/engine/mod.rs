@@ -2,8 +2,8 @@
 //!
 //! All functions here are **blocking** and may run for hours. Callers must invoke them from
 //! dedicated blocking workers, never from async runtime threads (PLAN.md §2). In particular
-//! the opendal (S3) backend drives its own internal Tokio runtime and panics if entered from
-//! inside another runtime's worker thread.
+//! the opendal (S3) and REST backends drive their own internal Tokio runtimes and panic if
+//! entered from inside another runtime's worker thread.
 //!
 //! Handles are per-operation: open a repository, run one operation, drop it. Repository
 //! handles are not shared between concurrent operations.
@@ -31,7 +31,7 @@ use rustic_core::{
 
 pub use control::{CancelToken, OpContext, ProgressHandle, ProgressSnapshot};
 pub use error::{EngineError, EngineResult, ErrorCategory};
-pub use location::{BackendSpec, RepoSpec, Secret};
+pub use location::{BackendSpec, RepoSpec, RestAuth, Secret};
 pub use restore::{ConflictPolicy, RestoreDone, RestoreInspection, create_dirs_nofollow};
 
 use control::{CancelPolicy, CancellableSource, GuardedBackend, ProgressBridge};
@@ -191,7 +191,7 @@ fn backends(
     ctx: &OpContext,
     policy: &CancelPolicy,
 ) -> EngineResult<(RepositoryBackends, Arc<GuardedBackend>)> {
-    let raw = location::to_backend_options(&spec.backend)
+    let raw = location::to_backend_options(&spec.backend)?
         .to_backends()
         .map_err(|e| EngineError::new(ErrorCategory::InvalidConfig, e.display_log()))?;
     let guarded = Arc::new(GuardedBackend::new(

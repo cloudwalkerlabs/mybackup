@@ -47,6 +47,30 @@ pub fn s3_spec(prefix: &str) -> Option<RepoSpec> {
     })
 }
 
+/// REST spec from environment (`scripts/rest-test.sh`), or `None` when not configured.
+/// Each call gets a fresh repository path on the server.
+pub fn rest_spec(prefix: &str) -> Option<RepoSpec> {
+    let base = std::env::var("BM_TEST_REST_URL").ok()?;
+    let auth = std::env::var("BM_TEST_REST_USER")
+        .ok()
+        .map(|username| engine::RestAuth {
+            username,
+            password: Secret::new(std::env::var("BM_TEST_REST_PASSWORD").unwrap_or_default()),
+        });
+    Some(RepoSpec {
+        backend: BackendSpec::Rest {
+            url: format!(
+                "{}/{prefix}-{}",
+                base.trim_end_matches('/'),
+                rand::random::<u64>()
+            ),
+            auth,
+        },
+        password: Secret::new(PASSWORD),
+        cache_dir: None,
+    })
+}
+
 pub fn init_repo(spec: &RepoSpec) {
     engine::init(spec, &OpContext::default()).expect("init");
 }

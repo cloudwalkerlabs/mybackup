@@ -45,7 +45,8 @@ impl ErrorCategory {
 
 /// Engine error. `message` is diagnostic text that may contain repository paths or
 /// backend URLs: it is suitable for logs and the authenticated API, never for metrics labels.
-/// It never contains secret values (Rustic does not echo passwords or S3 keys).
+/// It never contains secret values: Rustic does not echo passwords or S3 keys, and URL
+/// credentials (REST basic auth) are redacted on construction.
 #[derive(Debug, thiserror::Error)]
 #[error("{category:?}: {message}")]
 pub struct EngineError {
@@ -57,7 +58,7 @@ impl EngineError {
     pub fn new(category: ErrorCategory, message: impl Into<String>) -> Self {
         Self {
             category,
-            message: message.into(),
+            message: super::location::redact_url_credentials(&message.into()),
         }
     }
 
