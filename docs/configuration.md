@@ -54,6 +54,11 @@ values, only references:
 password = { file = "/run/secrets/nas_password" }   # or { env = "NAS_PASSWORD" }
 ```
 
+Through the API (and the web UI) a repository password or S3 secret key may also be given
+as a value, `{"value": "..."}`: the server stores it in a new 0600 file below
+`<state dir>/secrets/` and writes only that file's path to the config. Values are never
+returned; replacing or removing the reference deletes the file.
+
 Rules enforced by `config validate`, reload and every API write:
 
 - UUIDs unique; names unique (case-insensitive), 1–100 characters.
@@ -158,8 +163,15 @@ Example scrape config and alert rules: [`examples/prometheus.yml`](../examples/p
 | `instance.lock` | prevents two services from sharing the directory |
 | `config.last-good.toml` | copy of the last activated configuration |
 | `config.toml` | default configuration location |
+| `secrets/` | repository secrets entered as values through the API/UI (0600 files) |
 
 Created with mode 0700. Back it up together with your secrets; repository data is not in it.
+
+## Web UI
+
+Open the listen address in a browser and sign in as `admin` with the admin password (the
+browser's own prompt; HTTP Basic, so put TLS in front when not on loopback). The UI uses
+only the public API; everything it does can be scripted. Restores need `--restore-root`.
 
 ## API
 

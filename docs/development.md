@@ -54,12 +54,41 @@ Binaries land in `target/cross/<target>/<target>/release/`. To build the smoke i
 binaries to `dist/<amd64|arm64>/backup-manager` and run
 `podman build --platform linux/amd64 -t backup-manager:dev .`.
 
+### Web UI
+
+Svelte 5 + TypeScript + Vite in `frontend/` (ADR 0009). Node 24+ is needed to build it,
+never at runtime. `cargo build` embeds `frontend/dist` if it exists and serves a placeholder
+page otherwise; `BACKUP_MANAGER_REQUIRE_UI=1` makes a missing UI a build error.
+
+```sh
+cd frontend
+npm ci
+npm run build          # then rebuild the Rust binary to embed it
+npm run dev            # Vite on :5173, proxying /api, /health, /metrics to BM_BACKEND
+                       # (default http://127.0.0.1:8080; run the backend as below)
+npm run lint && npm run check && npm test   # ESLint + Prettier, svelte-check, Vitest
+npm run gen:api        # regenerate src/lib/api-types.ts after changing the API
+```
+
+There is no mock API: develop against a real backend. Browser tests (Playwright) start the
+real binary with fresh state in a temporary directory and drive Chromium:
+
+```sh
+npm run build && (cd .. && cargo build)
+npx playwright install chromium   # or BM_E2E_CHROMIUM=/usr/bin/chromium to use a system one
+npx playwright test               # BM_E2E_BINARY overrides ../target/debug/backup-manager
+```
+
+They check every user flow, accessibility (axe), keyboard use, a phone viewport and fail on
+CSP violations or browser errors.
+
 ### OpenAPI
 
 `openapi/v1.yaml` is generated from the handlers; `cargo test` fails when it is stale.
 
 ```sh
 UPDATE_OPENAPI=1 cargo test --test api openapi
+(cd frontend && npm run gen:api)     # UI types; CI checks they match
 ```
 
 ## Running locally

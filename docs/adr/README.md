@@ -17,3 +17,4 @@ Each ADR records one substantive decision or deviation from `PLAN.md`.
 | [0006](0006-scheduling-queue-and-health.md) | Scheduling, operation queue, health and metrics | Accepted |
 | [0007](0007-recovery-api.md) | Recovery API: browsing, downloads and restores | Accepted |
 | [0008](0008-retention-and-maintenance.md) | Retention and repository maintenance | Accepted |
+| [0009](0009-web-frontend.md) | Web frontend | Accepted |

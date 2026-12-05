@@ -149,6 +149,40 @@ maintenance cannot starve ✅. Optional overlap stays out of v1 (ADR 0002). Deci
 - **Not measured:** prune duration and memory on large repositories (open since M0).
 - Backups of a repository wait while its maintenance runs (by design, ADR 0002).
 
-## M5–M6
+## M5 — frontend: complete (2026-12-05)
+
+Gate (PLAN.md §14): all user requirements achievable without CLI ✅ · UI uses the public API
+only ✅ · partial protection understandable ✅ · keyboard/mobile usability and browser E2E
+tested ✅. Decisions: [ADR 0009](adr/0009-web-frontend.md).
+
+| Item | Result | Evidence |
+|---|---|---|
+| Embedded single binary | ✅ `build.rs` embeds `frontend/dist`; placeholder without a built UI; `BACKUP_MANAGER_REQUIRE_UI=1` in CI | `tests/web.rs`, CI musl smoke |
+| Served securely | ✅ same auth as the API (browser Basic prompt), strict CSP without inline code, JSON 404s kept for API paths | `ui_is_served_behind_auth_with_a_strict_csp`, e2e CSP check |
+| Sources (default page) | ✅ cards with paths, per-copy freshness, last success, next schedule, explicit "1 of 2 copies is current"; Back up now / Browse / Settings | `partial protection is explicit…` |
+| Source detail | ✅ copies table, back up one copy, recent runs, cancel, retry only failed copies, settings, add/edit/remove destinations, remove source (data kept) | same |
+| New source wizard | ✅ folders → repositories (create inline, incl. password entry) → schedule and retention → review → save and first backup | `wizard: protect a folder…` |
+| Secrets without a shell | ✅ `{"value": …}` stored 0600 under `<state>/secrets/`, never returned | `repository_secrets_given_as_values_are_stored_privately` |
+| Activity | ✅ human-language titles and failures, wait reasons, live progress (SSE), cancel, retry, raw details on demand, filters | `activity lists operations…` |
+| Repositories | ✅ status, credentials status (no values), identity, used by, test, set up (init), check, cleanup preview and approval, history, settings | `repository cleanup preview…` |
+| Snapshot browser | ✅ repository and snapshot pickers, breadcrumbs (lossless for non-UTF-8), lazy paged tree, downloads, selection for restore, browser history | `browse a snapshot…` |
+| Restore wizard | ✅ target below the restore root, conflict policy, preview, confirm, progress, result, refusal when files exist | same |
+| Settings | ✅ version, auth and read-only modes, restore root, scheduler, config reload, audit trail, monitoring links | `settings: server info…` |
+| Insecure / read-only modes | ✅ prominent banners; editing hidden or disabled | `App.svelte` |
+| Accessibility | ✅ axe (WCAG 2.1 A/AA) on every page, skip link, focus moves to new pages and wizard steps, native dialogs, text with every status colour | e2e |
+| Mobile | ✅ phone viewport: no horizontal overflow, tables collapse to labelled rows | `e2e/mobile.spec.ts` |
+| CI | ✅ API types drift, ESLint + Prettier, svelte-check, Vitest, build, Playwright (Chromium) against the real binary | `.github/workflows/ci.yml` |
+
+### Carried forward / open
+
+- **Deviation:** no mock API; development and tests use the real backend (ADR 0009).
+- **Not done:** host folder picker (paths are typed), restore-in-place (intentionally not
+  offered), logout (HTTP Basic). Snapshots from other tools are shown and restorable but
+  not attributable to a source (would require retagging in the repository).
+- Only Chromium runs in CI; Firefox/WebKit not tested.
+- Wait reasons are inferred by the UI from running operations, not reported by the
+  scheduler.
+
+## M6
 
 Not started.

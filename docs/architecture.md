@@ -26,6 +26,8 @@ This page describes what exists in the code today.
 | `src/api/` | `/api/v1` handlers, problem details, OpenAPI (`openapi/v1.yaml`). |
 | `src/health.rs` | Probes and detailed health computed from cached evidence. |
 | `src/server.rs` | State assembly, instance lock, middleware, serve/shutdown/SIGHUP. |
+| `src/web.rs`, `build.rs` | Embedded web UI (`frontend/dist`) served as the router fallback, with its own CSP. |
+| `frontend/` | Svelte 5 + TypeScript UI, a client of `/api/v1` only (ADR 0009). |
 | `src/cli.rs`, `src/main.rs` | Command line (binary only). |
 | `src/engine_tools.rs` | Hidden `engine` subcommand: M0 spike tools for smoke/compat tests. |
 
