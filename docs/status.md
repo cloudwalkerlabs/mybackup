@@ -2,7 +2,7 @@
 
 Tracks progress against `PLAN.md` §14. Update when items complete, are deferred, or prove infeasible.
 
-## M0 — feasibility spike: complete except aarch64 runtime smoke (runs in CI)
+## M0 — feasibility spike: complete (2026-12-05)
 
 Gate (PLAN.md §14): checksums match ✅ · no unsupported feature silently assumed ✅ ·
 ADRs for worker isolation, backend features and libc ✅ ([0001](adr/0001-rustic-version-and-backends.md),
@@ -20,12 +20,11 @@ ADRs for worker isolation, backend features and libc ✅ ([0001](adr/0001-rustic
 | Cancellation, panic isolation; threads vs workers | ✅ cooperative cancel commits nothing; panics contained; in-process chosen | ADR 0003 |
 | Memory and stream backpressure | ✅ streaming flat at baseline for 4 GiB; backup ≤ ~330 MiB; restore ~1.3 GiB (fixed 20 threads) | ADR 0002 |
 | musl x86_64 + container smoke | ✅ static-pie; distroless nonroot selftest, S3 and TLS | ADR 0004 |
-| musl aarch64 | ✅ builds static; ⏳ runtime smoke in CI (`musl arm64` job) | ADR 0004 |
+| musl aarch64 | ✅ static; native selftest + distroless container smoke on `ubuntu-24.04-arm` | CI run 47468031041, ADR 0004 |
 | Restic compatibility, both directions | ✅ Restic 0.20.0 | `scripts/restic-compat.sh` |
 
 ### Carried forward / open
 
-- **aarch64 runtime smoke**: first CI run on `ubuntu-24.04-arm` closes it.
 - **Restore memory** (~1.3 GiB, hard-coded 20 reader threads): default to one concurrent
   restore; consider an upstream patch making the pool size configurable.
 - **Partial snapshots** (`item_errors > 0`) must count as degraded in M2 health.

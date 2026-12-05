@@ -12,4 +12,4 @@ Each ADR records one substantive decision or deviation from `PLAN.md`.
 | [0001](0001-rustic-version-and-backends.md) | Rustic version, backend features and adapter boundary | Accepted |
 | [0002](0002-concurrency-and-maintenance-safety.md) | Concurrency and maintenance safety profile | Accepted |
 | [0003](0003-worker-isolation.md) | Worker isolation: in-process blocking workers | Accepted |
-| [0004](0004-libc-and-packaging.md) | Static musl binaries and distroless runtime image | Accepted (arm64 runtime via CI) |
+| [0004](0004-libc-and-packaging.md) | Static musl binaries and distroless runtime image | Accepted |

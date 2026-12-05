@@ -1,7 +1,6 @@
 # ADR 0004 — Static musl binaries and distroless runtime image
 
-Status: Accepted for x86_64 (verified locally); aarch64 runtime verification runs in CI on
-native arm64 runners (M0, 2026-12-05).
+Status: Accepted (M0, 2026-12-05). x86_64 verified locally and in CI; aarch64 verified in CI.
 
 ## Context
 
@@ -25,7 +24,8 @@ container smoke test on both architectures.
   certificates; distroless/static does.
 - aarch64: cross-compiles and links statically. Running it was not verified locally
   (no emulator on the build host). CI (`.github/workflows/ci.yml`, job `musl arm64`) builds
-  natively on `ubuntu-24.04-arm` and runs the selftest natively and in the container.
+  natively on `ubuntu-24.04-arm` and runs the selftest natively and in the container:
+  passed in CI run 47468031041. Native musl builds on both runners need only `musl-tools`.
 
 ## Decision
 
