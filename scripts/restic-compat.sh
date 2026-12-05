@@ -38,19 +38,19 @@ restic init --repo /work/restic-repo >/dev/null
 # Back up from /work/src so snapshot paths match the host path layout below.
 restic backup --repo /work/restic-repo /work/src >/dev/null
 export BACKUP_REPOSITORY="$WORK/restic-repo"
-"$BIN" check --read-data
-SNAP=$("$BIN" snapshots | awk '{print $1}')
-"$BIN" snapshots | grep -q 'source=-' || { echo "external snapshot should be unattributed"; exit 1; }
-"$BIN" ls "$SNAP" /work/src
-"$BIN" cat "$SNAP" /work/src/dir/sub/big.bin | cmp - "$WORK/src/dir/sub/big.bin"
-"$BIN" restore "$SNAP" /work/src "$WORK/restored-1" >/dev/null
+"$BIN" engine check --read-data
+SNAP=$("$BIN" engine snapshots | awk '{print $1}')
+"$BIN" engine snapshots | grep -q 'source=-' || { echo "external snapshot should be unattributed"; exit 1; }
+"$BIN" engine ls "$SNAP" /work/src
+"$BIN" engine cat "$SNAP" /work/src/dir/sub/big.bin | cmp - "$WORK/src/dir/sub/big.bin"
+"$BIN" engine restore "$SNAP" /work/src "$WORK/restored-1" >/dev/null
 diff <(manifest "$WORK/src") <(manifest "$WORK/restored-1")
 echo "ok: restic -> backup-manager"
 
 echo "== 2. backup-manager-written repository read by Restic"
 export BACKUP_REPOSITORY="$WORK/bm-repo"
-"$BIN" init >/dev/null
-"$BIN" backup --source-id compat "$WORK/src" >/dev/null
+"$BIN" engine init >/dev/null
+"$BIN" engine backup --source-id compat "$WORK/src" >/dev/null
 restic check --read-data --repo /work/bm-repo
 restic snapshots --repo /work/bm-repo
 restic restore latest --repo /work/bm-repo --target /work/restored-2 >/dev/null

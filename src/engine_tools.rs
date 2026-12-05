@@ -1,5 +1,6 @@
-//! M0 spike CLI. Exercises the engine adapter for smoke tests, Restic compatibility and
-//! memory measurement. The real CLI (`serve`, `config`, `health`, ...) arrives in M1.
+//! Low-level repository tools from the M0 spike, kept as the hidden `engine` subcommand for
+//! smoke tests, Restic compatibility checks and memory measurement. Not a product interface:
+//! the service (`serve`) and its API are.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -8,11 +9,10 @@ use anyhow::{Context, Result, bail};
 use backup_manager::engine::{
     self, BackendSpec, BackupRequest, CheckDepth, OpContext, RepoSpec, Secret,
 };
-use clap::{Parser, Subcommand};
+use clap::{Args, Subcommand};
 
-#[derive(Parser)]
-#[command(version, about = "backup-manager M0 spike CLI (temporary)")]
-struct Cli {
+#[derive(Args)]
+pub struct EngineArgs {
     /// Repository: a local path, or s3://<bucket>/<prefix> (endpoint/keys from BACKUP_S3_*).
     #[arg(long, env = "BACKUP_REPOSITORY", global = true)]
     repo: Option<String>,
@@ -22,6 +22,8 @@ struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
 }
+
+type Cli = EngineArgs;
 
 #[derive(Subcommand)]
 enum Cmd {
@@ -111,12 +113,11 @@ fn peak_rss_kib() -> Option<u64> {
         .ok()
 }
 
-fn main() -> Result<()> {
-    let cli = Cli::parse();
+pub fn run(cli: &EngineArgs) -> Result<()> {
     let ctx = OpContext::default();
     match &cli.cmd {
         Cmd::Init => {
-            let info = engine::init(&spec(&cli)?, &ctx)?;
+            let info = engine::init(&spec(cli)?, &ctx)?;
             println!("initialized repository {}", info.repository_id);
         }
         Cmd::Backup {
@@ -124,7 +125,7 @@ fn main() -> Result<()> {
             excludes,
             paths,
         } => {
-            let out = engine::open(&spec(&cli)?, &ctx)?.backup(&BackupRequest {
+            let out = engine::open(&spec(cli)?, &ctx)?.backup(&BackupRequest {
                 source_id: source_id.clone(),
                 run_id: None,
                 paths: paths.clone(),
@@ -141,7 +142,7 @@ fn main() -> Result<()> {
             }
         }
         Cmd::Snapshots => {
-            for s in engine::open(&spec(&cli)?, &ctx)?.snapshots()? {
+            for s in engine::open(&spec(cli)?, &ctx)?.snapshots()? {
                 println!(
                     "{} {} source={} paths={}",
                     s.id,
@@ -152,7 +153,7 @@ fn main() -> Result<()> {
             }
         }
         Cmd::Ls { snapshot, path } => {
-            let idx = engine::open(&spec(&cli)?, &ctx)?.indexed()?;
+            let idx = engine::open(&spec(cli)?, &ctx)?.indexed()?;
             for e in idx.list_dir(snapshot, path)? {
                 println!(
                     "{:?}\t{}\t{}",
@@ -167,7 +168,7 @@ fn main() -> Result<()> {
             path,
             chunk,
         } => {
-            let idx = engine::open(&spec(&cli)?, &ctx)?.indexed()?;
+            let idx = engine::open(&spec(cli)?, &ctx)?.indexed()?;
             let before = peak_rss_kib();
             let stdout = std::io::stdout();
             let mut out = std::io::BufWriter::new(stdout.lock());
@@ -185,7 +186,7 @@ fn main() -> Result<()> {
             dest,
             dry_run,
         } => {
-            let idx = engine::open(&spec(&cli)?, &ctx)?.indexed()?;
+            let idx = engine::open(&spec(cli)?, &ctx)?.indexed()?;
             let s = idx.restore(snapshot, path, dest, *dry_run)?;
             println!("{s:?}");
         }
@@ -195,7 +196,7 @@ fn main() -> Result<()> {
             } else {
                 CheckDepth::Metadata
             };
-            engine::open(&spec(&cli)?, &ctx)?.check(depth)?;
+            engine::open(&spec(cli)?, &ctx)?.check(depth)?;
             println!("check ok ({depth:?})");
         }
         Cmd::Selftest => selftest()?,

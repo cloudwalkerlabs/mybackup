@@ -1,0 +1,1255 @@
+openapi: 3.1.0
+info:
+  title: backup-manager API
+  description: Source-centric backup manager. All endpoints require HTTP Basic authentication as user `admin` unless the server runs in insecure mode. State-changing requests must send `X-Requested-By` (any value) and JSON bodies. Errors are RFC 9457 problem details with a stable `code`.
+  license:
+    name: UNLICENSED
+    identifier: UNLICENSED
+  version: '1'
+servers:
+- url: /api/v1
+paths:
+  /audit-events:
+    get:
+      tags:
+      - system
+      summary: Recent configuration changes and administrative actions, newest first.
+      operationId: audit_events
+      parameters:
+      - name: limit
+        in: path
+        description: Maximum number of events (1–500, default 50), newest first.
+        required: true
+        schema:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          minimum: 0
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ItemList_AuditEvent'
+  /config/reload:
+    post:
+      tags:
+      - system
+      summary: Re-read and validate the configuration file; keeps the active configuration on error.
+      operationId: reload
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReloadResult'
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /info:
+    get:
+      tags:
+      - system
+      summary: Version, capabilities and modes.
+      operationId: info
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Info'
+  /repositories:
+    get:
+      tags:
+      - repositories
+      summary: List repositories with credential and identity status.
+      operationId: list_all
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ItemList_RepositoryView'
+    post:
+      tags:
+      - repositories
+      summary: Register a repository (does not create or modify storage).
+      operationId: create
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewRepository'
+        required: true
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepositoryView'
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '412':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /repositories/{id}:
+    get:
+      tags:
+      - repositories
+      summary: Get a repository.
+      operationId: get
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepositoryView'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    delete:
+      tags:
+      - repositories
+      summary: |-
+        Remove a repository from the configuration. Its stored backups are not touched.
+        Refused while any source still has a destination in it.
+      operationId: delete
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204': {}
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    patch:
+      tags:
+      - repositories
+      summary: Update a repository's name, credentials references, schedules or deletion grace.
+      operationId: update
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RepositoryPatch'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepositoryView'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '412':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /repositories/{id}/test:
+    post:
+      tags:
+      - repositories
+      summary: |-
+        Bounded, read-only connectivity and credential test: opens the repository and reports
+        its identity. Never creates or modifies anything.
+      operationId: test
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Test ran; see `ok`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TestResult'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /sources:
+    get:
+      tags:
+      - sources
+      summary: List sources.
+      operationId: list_all
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ItemList_Source'
+    post:
+      tags:
+      - sources
+      summary: Create a source.
+      operationId: create
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewSource'
+        required: true
+      responses:
+        '201':
+          headers:
+            ETag:
+              schema:
+                type: string
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Source'
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '412':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /sources/{id}:
+    get:
+      tags:
+      - sources
+      summary: Get a source.
+      operationId: get
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Source'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    delete:
+      tags:
+      - sources
+      summary: Remove a source from the configuration. Existing snapshots are kept.
+      operationId: delete
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204': {}
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '412':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    patch:
+      tags:
+      - sources
+      summary: Update a source (destinations are edited through their own endpoints).
+      operationId: update
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SourcePatch'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Source'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '412':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /sources/{id}/destinations:
+    get:
+      tags:
+      - sources
+      summary: List a source's destinations.
+      operationId: list_destinations
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ItemList_Destination'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    post:
+      tags:
+      - sources
+      summary: Add a destination (back this source up to another repository).
+      operationId: add_destination
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Destination'
+        required: true
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Destination'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /sources/{id}/destinations/{repository_id}:
+    get:
+      tags:
+      - sources
+      summary: Get one destination.
+      operationId: get_destination
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: repository_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Destination'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    delete:
+      tags:
+      - sources
+      summary: Remove a destination. Snapshots already in the repository are kept.
+      operationId: remove_destination
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: repository_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204': {}
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    patch:
+      tags:
+      - sources
+      summary: Update a destination's retention, freshness or enabled flag.
+      operationId: update_destination
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: repository_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DestinationPatch'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Destination'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+components:
+  schemas:
+    AuditEvent:
+      type: object
+      required:
+      - id
+      - at
+      - action
+      - detail
+      properties:
+        action:
+          type: string
+        at:
+          type: string
+        config_revision:
+          type:
+          - string
+          - 'null'
+        detail:
+          type: object
+        id:
+          type: integer
+          format: int64
+        target_id:
+          type:
+          - string
+          - 'null'
+        target_kind:
+          type:
+          - string
+          - 'null'
+    AuthMode:
+      type: string
+      enum:
+      - basic
+      - insecure
+    BackendKind:
+      type: string
+      enum:
+      - local
+      - s3
+    CredentialStatus:
+      type: object
+      description: Whether each secret reference currently resolves. Values are never returned.
+      required:
+      - password
+      properties:
+        password:
+          $ref: '#/components/schemas/SecretStatus'
+        s3_secret_access_key:
+          oneOf:
+          - $ref: '#/components/schemas/SecretStatus'
+          - type: 'null'
+    Destination:
+      type: object
+      description: A source → repository mapping.
+      required:
+      - repository_id
+      - retention
+      properties:
+        enabled:
+          type: boolean
+        max_backup_age:
+          type:
+          - string
+          - 'null'
+          description: Overrides the source's `max_backup_age` for this destination.
+        repository_id:
+          type: string
+          format: uuid
+        retention:
+          $ref: '#/components/schemas/Retention'
+      additionalProperties: false
+    DestinationPatch:
+      type: object
+      properties:
+        enabled:
+          type:
+          - boolean
+          - 'null'
+        max_backup_age:
+          type:
+          - string
+          - 'null'
+        retention:
+          oneOf:
+          - $ref: '#/components/schemas/Retention'
+          - type: 'null'
+      additionalProperties: false
+    IdentityView:
+      type: object
+      description: Identity observed by the last successful connectivity test.
+      required:
+      - repository_identity
+      - verified_at
+      - conflicts_with
+      properties:
+        conflicts_with:
+          type: array
+          items:
+            type: string
+            format: uuid
+          description: |-
+            Other configured repositories that reported the same identity: either the same
+            storage reached through another location, or a clone. Must be resolved.
+        repository_identity:
+          type: string
+          description: Rustic/Restic repository id (full hex).
+        verified_at:
+          type: string
+    Info:
+      type: object
+      required:
+      - name
+      - version
+      - api_version
+      - auth_mode
+      - config_read_only
+      - config_revision
+      properties:
+        api_version:
+          type: string
+        auth_mode:
+          $ref: '#/components/schemas/AuthMode'
+          description: '`insecure` means no authentication: the UI must show a prominent warning.'
+        config_read_only:
+          type: boolean
+          description: When true, configuration changes through the API are refused.
+        config_revision:
+          type: string
+        name:
+          type: string
+        version:
+          type: string
+    Issue:
+      type: object
+      description: One validation problem, addressed by a path into the configuration document.
+      required:
+      - field
+      - message
+      properties:
+        field:
+          type: string
+          description: e.g. `sources[0].destinations[1].retention`.
+        message:
+          type: string
+    ItemList_AuditEvent:
+      type: object
+      description: A list response envelope (room for pagination cursors later).
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required:
+            - id
+            - at
+            - action
+            - detail
+            properties:
+              action:
+                type: string
+              at:
+                type: string
+              config_revision:
+                type:
+                - string
+                - 'null'
+              detail:
+                type: object
+              id:
+                type: integer
+                format: int64
+              target_id:
+                type:
+                - string
+                - 'null'
+              target_kind:
+                type:
+                - string
+                - 'null'
+    ItemList_Destination:
+      type: object
+      description: A list response envelope (room for pagination cursors later).
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            description: A source → repository mapping.
+            required:
+            - repository_id
+            - retention
+            properties:
+              enabled:
+                type: boolean
+              max_backup_age:
+                type:
+                - string
+                - 'null'
+                description: Overrides the source's `max_backup_age` for this destination.
+              repository_id:
+                type: string
+                format: uuid
+              retention:
+                $ref: '#/components/schemas/Retention'
+            additionalProperties: false
+    ItemList_RepositoryView:
+      type: object
+      description: A list response envelope (room for pagination cursors later).
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            allOf:
+            - $ref: '#/components/schemas/Repository'
+            - type: object
+              required:
+              - credentials
+              - used_by
+              properties:
+                credentials:
+                  $ref: '#/components/schemas/CredentialStatus'
+                identity:
+                  oneOf:
+                  - $ref: '#/components/schemas/IdentityView'
+                  - type: 'null'
+                used_by:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+                  description: Sources with a destination in this repository.
+    ItemList_Source:
+      type: object
+      description: A list response envelope (room for pagination cursors later).
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required:
+            - id
+            - name
+            - paths
+            properties:
+              cron:
+                type:
+                - string
+                - 'null'
+                description: Five-field cron expression; no schedule means manual runs only.
+              destinations:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Destination'
+              enabled:
+                type: boolean
+              exclude:
+                type: array
+                items:
+                  type: string
+                description: Gitignore-style exclude globs.
+              id:
+                type: string
+                format: uuid
+              max_backup_age:
+                type:
+                - string
+                - 'null'
+                description: Freshness objective, e.g. `30h`. A destination older than this is stale.
+              name:
+                type: string
+              paths:
+                type: array
+                items:
+                  type: string
+                description: Absolute local paths to protect.
+              timezone:
+                type: string
+                description: IANA time zone for `cron`.
+            additionalProperties: false
+    NewRepository:
+      type: object
+      required:
+      - name
+      - backend
+      - location
+      - password
+      properties:
+        backend:
+          $ref: '#/components/schemas/BackendKind'
+        check_cron:
+          type:
+          - string
+          - 'null'
+        id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+          description: Generated when omitted.
+        keep_delete:
+          type:
+          - string
+          - 'null'
+          description: Defaults to `48h`.
+        location:
+          type: string
+        maintenance_cron:
+          type:
+          - string
+          - 'null'
+        name:
+          type: string
+        password:
+          $ref: '#/components/schemas/SecretRef'
+        s3:
+          oneOf:
+          - $ref: '#/components/schemas/S3Options'
+          - type: 'null'
+      additionalProperties: false
+    NewSource:
+      type: object
+      description: New source. `id` is generated when omitted.
+      required:
+      - name
+      - paths
+      properties:
+        cron:
+          type:
+          - string
+          - 'null'
+        destinations:
+          type: array
+          items:
+            $ref: '#/components/schemas/Destination'
+        enabled:
+          type: boolean
+        exclude:
+          type: array
+          items:
+            type: string
+        id:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        max_backup_age:
+          type:
+          - string
+          - 'null'
+        name:
+          type: string
+        paths:
+          type: array
+          items:
+            type: string
+        timezone:
+          type:
+          - string
+          - 'null'
+          description: IANA time zone; defaults to `UTC`.
+      additionalProperties: false
+    Problem:
+      type: object
+      description: Problem details (RFC 9457). `code` is stable; `title`/`detail` are for humans.
+      required:
+      - type
+      - title
+      - status
+      - code
+      properties:
+        code:
+          type: string
+          description: Stable machine-readable error code.
+        detail:
+          type:
+          - string
+          - 'null'
+        errors:
+          type: array
+          items:
+            $ref: '#/components/schemas/Issue'
+          description: Field-level validation problems.
+        status:
+          type: integer
+          format: int32
+          minimum: 0
+        title:
+          type: string
+        type:
+          type: string
+          description: '`urn:backup-manager:problem:<code>`.'
+    ReloadResult:
+      type: object
+      required:
+      - revision
+      - changed
+      - restart_required
+      properties:
+        changed:
+          type: boolean
+        restart_required:
+          type: boolean
+          description: '`[server]`/`[auth]` changes only take effect after a restart.'
+        revision:
+          type: string
+    Repository:
+      type: object
+      required:
+      - id
+      - name
+      - backend
+      - location
+      - password
+      properties:
+        backend:
+          $ref: '#/components/schemas/BackendKind'
+        check_cron:
+          type:
+          - string
+          - 'null'
+          description: Five-field cron expression for integrity checks (scheduled from M4).
+        id:
+          type: string
+          format: uuid
+        keep_delete:
+          type: string
+          description: Deferred-deletion grace for prune, e.g. `48h`. Minimum 23h.
+        location:
+          type: string
+        maintenance_cron:
+          type:
+          - string
+          - 'null'
+          description: Five-field cron expression for forget/prune (scheduled from M4).
+        maintenance_overlap:
+          type: boolean
+          description: Overlapping maintenance with backups is not supported in v1; must be `false`.
+        name:
+          type: string
+        password:
+          $ref: '#/components/schemas/SecretRef'
+          description: Repository password reference.
+        s3:
+          oneOf:
+          - $ref: '#/components/schemas/S3Options'
+            description: Required for `s3`, forbidden for `local`.
+          - type: 'null'
+      additionalProperties: false
+    RepositoryPatch:
+      type: object
+      description: |-
+        Partial update. Absent fields are kept; `null` clears optional fields.
+        `backend` and `location` cannot be changed.
+      properties:
+        check_cron:
+          type:
+          - string
+          - 'null'
+        keep_delete:
+          type:
+          - string
+          - 'null'
+        maintenance_cron:
+          type:
+          - string
+          - 'null'
+        name:
+          type:
+          - string
+          - 'null'
+        password:
+          oneOf:
+          - $ref: '#/components/schemas/SecretRef'
+          - type: 'null'
+        s3_access_key_id:
+          type:
+          - string
+          - 'null'
+        s3_region:
+          type:
+          - string
+          - 'null'
+        s3_secret_access_key:
+          oneOf:
+          - $ref: '#/components/schemas/SecretRef'
+          - type: 'null'
+      additionalProperties: false
+    RepositoryView:
+      allOf:
+      - $ref: '#/components/schemas/Repository'
+      - type: object
+        required:
+        - credentials
+        - used_by
+        properties:
+          credentials:
+            $ref: '#/components/schemas/CredentialStatus'
+          identity:
+            oneOf:
+            - $ref: '#/components/schemas/IdentityView'
+            - type: 'null'
+          used_by:
+            type: array
+            items:
+              type: string
+              format: uuid
+            description: Sources with a destination in this repository.
+    Retention:
+      type: object
+      description: Retention per destination. At least one rule must keep a snapshot (delete-all is rejected).
+      properties:
+        daily:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          minimum: 0
+        hourly:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          minimum: 0
+        last:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          minimum: 0
+        monthly:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          minimum: 0
+        weekly:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          minimum: 0
+        yearly:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          minimum: 0
+      additionalProperties: false
+    S3Options:
+      type: object
+      required:
+      - endpoint
+      - access_key_id
+      - secret_access_key
+      properties:
+        access_key_id:
+          type: string
+        endpoint:
+          type: string
+          description: Endpoint URL, e.g. `https://s3.eu-central-1.amazonaws.com`.
+        region:
+          type: string
+        secret_access_key:
+          $ref: '#/components/schemas/SecretRef'
+      additionalProperties: false
+    SecretRef:
+      type: object
+      description: Where a secret value comes from. Exactly one field must be set.
+      properties:
+        env:
+          type:
+          - string
+          - 'null'
+          description: Name of an environment variable of the server process holding the secret.
+        file:
+          type:
+          - string
+          - 'null'
+          description: Absolute path of a file holding the secret; one trailing newline is stripped.
+      additionalProperties: false
+    SecretStatus:
+      type: string
+      enum:
+      - ok
+      - unset
+      - missing
+      - unreadable
+      - empty
+    Source:
+      type: object
+      required:
+      - id
+      - name
+      - paths
+      properties:
+        cron:
+          type:
+          - string
+          - 'null'
+          description: Five-field cron expression; no schedule means manual runs only.
+        destinations:
+          type: array
+          items:
+            $ref: '#/components/schemas/Destination'
+        enabled:
+          type: boolean
+        exclude:
+          type: array
+          items:
+            type: string
+          description: Gitignore-style exclude globs.
+        id:
+          type: string
+          format: uuid
+        max_backup_age:
+          type:
+          - string
+          - 'null'
+          description: Freshness objective, e.g. `30h`. A destination older than this is stale.
+        name:
+          type: string
+        paths:
+          type: array
+          items:
+            type: string
+          description: Absolute local paths to protect.
+        timezone:
+          type: string
+          description: IANA time zone for `cron`.
+      additionalProperties: false
+    SourcePatch:
+      type: object
+      description: Partial update. Absent fields are kept; `null` clears optional fields.
+      properties:
+        cron:
+          type:
+          - string
+          - 'null'
+        enabled:
+          type:
+          - boolean
+          - 'null'
+        exclude:
+          type:
+          - array
+          - 'null'
+          items:
+            type: string
+        max_backup_age:
+          type:
+          - string
+          - 'null'
+        name:
+          type:
+          - string
+          - 'null'
+        paths:
+          type:
+          - array
+          - 'null'
+          items:
+            type: string
+        timezone:
+          type:
+          - string
+          - 'null'
+      additionalProperties: false
+    TestError:
+      type: object
+      required:
+      - category
+      - message
+      properties:
+        category:
+          type: string
+          description: |-
+            Stable category: `secret_unavailable`, `credentials`, `not_initialized`,
+            `invalid_config`, `backend`, `timeout`, `internal`.
+        message:
+          type: string
+    TestResult:
+      type: object
+      required:
+      - ok
+      - conflicts_with
+      - duration_ms
+      properties:
+        conflicts_with:
+          type: array
+          items:
+            type: string
+            format: uuid
+          description: Other configured repositories with the same identity (see `IdentityView`).
+        duration_ms:
+          type: integer
+          format: int64
+          minimum: 0
+        error:
+          oneOf:
+          - $ref: '#/components/schemas/TestError'
+          - type: 'null'
+        format_version:
+          type:
+          - integer
+          - 'null'
+          format: int32
+          minimum: 0
+        ok:
+          type: boolean
+        repository_identity:
+          type:
+          - string
+          - 'null'
+  securitySchemes:
+    basic:
+      type: http
+      scheme: basic
+security:
+- basic: []
+tags:
+- name: sources
+  description: Protected sources and their destinations
+- name: repositories
+  description: Backup repositories (storage)
+- name: system
+  description: Server information and configuration
