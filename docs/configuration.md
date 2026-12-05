@@ -1,7 +1,8 @@
 # Configuration and running the service
 
 Decisions behind this page: [ADR 0005](adr/0005-configuration-and-api-foundation.md),
-[ADR 0006](adr/0006-scheduling-queue-and-health.md), [ADR 0007](adr/0007-recovery-api.md).
+[ADR 0006](adr/0006-scheduling-queue-and-health.md), [ADR 0007](adr/0007-recovery-api.md),
+[ADR 0008](adr/0008-retention-and-maintenance.md).
 
 ## Starting
 
@@ -61,7 +62,8 @@ Rules enforced by `config validate`, reload and every API write:
 - Two repositories may not point at the same normalized location.
 - Five-field cron (`min hour dom month dow`); IANA time zones; durations like `30h`, `7d`.
 - Every destination's retention keeps at least one snapshot.
-- `keep_delete` ≥ 23h (default 48h); `maintenance_overlap` must stay `false`.
+- `keep_delete` ≥ 23h (default 48h); `maintenance_overlap` must stay `false`; a `shared`
+  repository may not have a `maintenance_cron`.
 - Scheduler limits ≥ 1 (zero is not "unlimited"); `retry_attempts` 1–10.
 - The restore root must not overlap the state directory or a local repository.
 
@@ -81,7 +83,8 @@ database (`/api/v1/sources/{id}/runs`, `/api/v1/operations`).
 - **New repositories** must be created explicitly: `POST /api/v1/repositories/{id}/init`.
   Nothing ever re-initializes an existing repository.
 - **Checks**: `POST /api/v1/repositories/{id}/checks` (`{"read_data": true}` for a full
-  data check) runs alone on its repository; other repositories keep working.
+  data check) runs alone on its repository; other repositories keep working. A repository's
+  `check_cron` schedules them (full data checks with `check_read_data = true`).
 - **Stopping** the service cancels running backups; they commit nothing, keep what they
   uploaded, and run again after the restart. Allow ~30 s for shutdown (e.g. compose
   `stop_grace_period: 40s`).
@@ -174,3 +177,34 @@ Probes require authentication unless `--public-liveness` is set (liveness only).
 
 Live updates: `GET /api/v1/events` is a server-sent event stream (`operation`, `run`,
 `progress`, `resync`). It is best effort; after `resync` refetch the resources.
+
+## Retention and maintenance
+
+Each destination's `retention` (`last`, `hourly`, `daily`, `weekly`, `monthly`, `yearly`)
+applies to that source's snapshots in that repository only. Snapshots of other programs,
+removed sources and disabled destinations are never forgotten, and the newest complete
+snapshot of each source is always kept.
+
+```sh
+# What would be forgotten, and why everything else is kept (reads only):
+curl -u admin:$PW -H 'X-Requested-By: cli' -X POST \
+  http://127.0.0.1:8080/api/v1/repositories/$REPO/maintenance/preview
+# Approve: forget exactly the previewed ids (rechecked when it runs), then prune.
+curl -u admin:$PW -H 'X-Requested-By: cli' -H 'Content-Type: application/json' -X POST \
+  -d '{"forget": ["<id>", "..."], "prune": true}' \
+  http://127.0.0.1:8080/api/v1/repositories/$REPO/maintenance
+```
+
+- **Scheduled**: a repository's `maintenance_cron` (in its `timezone`, default UTC) forgets
+  by policy and prunes without approval. Setting it means this service owns the repository.
+- **Exclusive**: forget and prune wait for backups, restores and downloads on the
+  repository; new ones wait for them. Other repositories are unaffected.
+- **Deferred deletion**: prune only marks unused data; a later prune deletes it once it is
+  older than `keep_delete` (48h by default). Space is freed one maintenance cycle later.
+- **After a failure**: if a prune does not finish (crash, shutdown, cancel, storage error),
+  a check is queued and forget/prune are refused (`maintenance_blocked`) until a check
+  succeeds. The same applies while the latest check found problems.
+- **Shared repositories**: set `shared = true` when other programs (Restic, Rustic,
+  another instance) write to it. Prune is then refused; prune such a repository only in a
+  window where nothing else writes to it, with the other tool.
+

@@ -22,10 +22,22 @@ pub enum OpKind {
     Check,
     /// Restore snapshot contents into a directory below the restore root.
     Restore,
+    /// Apply destination retention policies: remove snapshot files (data stays until prune).
+    Forget,
+    /// Remove unreferenced data. Unused packs are only marked; they are deleted by a later
+    /// prune once older than the repository's `keep_delete` grace.
+    Prune,
 }
 
 impl OpKind {
-    pub const ALL: [OpKind; 4] = [OpKind::Backup, OpKind::Init, OpKind::Check, OpKind::Restore];
+    pub const ALL: [OpKind; 6] = [
+        OpKind::Backup,
+        OpKind::Init,
+        OpKind::Check,
+        OpKind::Restore,
+        OpKind::Forget,
+        OpKind::Prune,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -33,6 +45,8 @@ impl OpKind {
             Self::Init => "init",
             Self::Check => "check",
             Self::Restore => "restore",
+            Self::Forget => "forget",
+            Self::Prune => "prune",
         }
     }
 
@@ -44,7 +58,12 @@ impl OpKind {
     /// while they run or wait (ADR 0002: maintenance and checks are serialized). Restores
     /// are reads and run alongside backups (ADR 0002 validated backup/read concurrency).
     pub fn is_exclusive(self) -> bool {
-        matches!(self, Self::Init | Self::Check)
+        matches!(self, Self::Init | Self::Check | Self::Forget | Self::Prune)
+    }
+
+    /// Maintenance that deletes repository files (snapshots or data).
+    pub fn is_maintenance(self) -> bool {
+        matches!(self, Self::Forget | Self::Prune)
     }
 }
 
@@ -206,6 +225,8 @@ pub mod category {
     pub const PANICKED: &str = "panicked";
     pub const INTERNAL: &str = "internal";
     pub const INVALID_REQUEST: &str = "invalid_request";
+    pub const MAINTENANCE_BLOCKED: &str = "maintenance_blocked";
+    pub const REPOSITORY_SHARED: &str = "repository_shared";
 }
 
 pub fn engine_category(c: ErrorCategory) -> &'static str {
@@ -253,6 +274,13 @@ pub fn describe(category: &str) -> &'static str {
         category::CONFIG_REMOVED => "the source, destination or repository was removed or disabled",
         category::INTERRUPTED => "the service stopped while this operation was running",
         category::INVALID_REQUEST => "the request cannot be carried out as given",
+        category::MAINTENANCE_BLOCKED => {
+            "maintenance is blocked until an integrity check succeeds (an earlier prune did not \
+             finish cleanly, or the latest check failed)"
+        }
+        category::REPOSITORY_SHARED => {
+            "other programs write to this repository; prune is not allowed"
+        }
         _ => "internal error",
     }
 }
@@ -320,8 +348,46 @@ pub struct OpResult {
     pub check_depth: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore: Option<RestoreResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forget: Option<ForgetResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prune: Option<PruneResult>,
 }
 
+/// What a finished forget removed and why other snapshots stayed.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+pub struct ForgetResult {
+    /// Snapshot ids removed.
+    pub removed: Vec<String>,
+    /// Managed snapshots kept by their destination's retention policy.
+    pub kept: u64,
+    /// Selected by the policy now but not in the approved list: kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_approved: Vec<String>,
+    /// Approved, but the policy keeps them now (new configuration or snapshots): kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub no_longer_selected: Vec<String>,
+    /// Snapshots no retention policy applies to (external, other or removed sources,
+    /// disabled destinations): never touched.
+    pub unmanaged: u64,
+}
+
+/// What a finished prune did. Data is never deleted at once (ADR 0002).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+pub struct PruneResult {
+    /// Unused packs marked for deletion; deleted by a later prune after `keep_delete`.
+    pub packs_marked: u64,
+    /// Partly used packs whose live data was rewritten into new packs.
+    pub packs_repacked: u64,
+    /// Packs marked by an earlier prune, older than the grace, now deleted.
+    pub marked_packs_deleted: u64,
+    /// Packs marked by an earlier prune that are referenced again and were recovered.
+    pub marked_packs_recovered: u64,
+    /// Bytes of data no snapshot references (freed once the marked packs are deleted).
+    pub bytes_unused: u64,
+    /// Deletion grace used, e.g. `48h`.
+    pub keep_delete: String,
+}
 /// What a finished restore wrote.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
 pub struct RestoreResult {
@@ -350,6 +416,16 @@ pub struct RestoreParams {
     pub conflict: ConflictMode,
 }
 
+/// Forget parameters, fixed when the forget is queued.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+pub struct ForgetParams {
+    /// Snapshot ids approved from a preview: only these may be removed, and only if the
+    /// policy still selects them when the forget runs. Absent: apply the policy as it is
+    /// then (scheduled maintenance).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved: Option<Vec<String>>,
+}
+
 /// Operation parameters.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
 pub struct OpParams {
@@ -358,6 +434,14 @@ pub struct OpParams {
     pub read_data: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore: Option<RestoreParams>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forget: Option<ForgetParams>,
+    /// Queued by a repository schedule for this cron instant (UTC).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_for: Option<String>,
+    /// Queued automatically, e.g. a check after a prune that did not finish cleanly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// An operation as stored and returned by the API.

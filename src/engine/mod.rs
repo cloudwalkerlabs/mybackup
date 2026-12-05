@@ -154,8 +154,11 @@ pub struct PruneSummary {
     pub packs_to_remove: u64,
     pub packs_to_repack: u64,
     pub packs_kept: u64,
+    /// Pack files present in storage but in no index (e.g. left by an interrupted backup).
     pub packs_unreferenced: u64,
     pub bytes_unreferenced: u64,
+    /// Bytes of blob data no snapshot references.
+    pub bytes_unused: u64,
     /// Packs already marked for deletion that are now old enough to remove.
     pub marked_packs_to_remove: u64,
     /// Packs previously marked that are referenced again and will be recovered.
@@ -584,6 +587,7 @@ impl OpenRepo {
             packs_kept: s.packs.keep,
             packs_unreferenced: s.packs_unref,
             bytes_unreferenced: s.size_unref,
+            bytes_unused: s.size_sum().unused,
             marked_packs_to_remove: s.packs_to_delete.remove,
             marked_packs_to_recover: s.packs_to_delete.recover,
         })

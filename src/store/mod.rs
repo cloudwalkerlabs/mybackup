@@ -12,8 +12,10 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, S
 use sqlx::{Row, SqlitePool};
 use utoipa::ToSchema;
 
+mod maintenance;
 mod runs;
 
+pub use maintenance::{MaintenanceBlock, RepoSchedule};
 pub use runs::{DestinationEvidence, Enqueued, Finish, NewOp, OpFilter, RepositoryEvidence};
 
 pub const DB_FILE_NAME: &str = "state.db";

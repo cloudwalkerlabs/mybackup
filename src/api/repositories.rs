@@ -36,8 +36,16 @@ pub struct NewRepository {
     pub password: SecretRef,
     pub maintenance_cron: Option<String>,
     pub check_cron: Option<String>,
+    /// Scheduled checks also read all pack data.
+    #[serde(default)]
+    pub check_read_data: bool,
+    /// IANA time zone for the schedules; defaults to `UTC`.
+    pub timezone: Option<String>,
     /// Defaults to `48h`.
     pub keep_delete: Option<String>,
+    /// Other programs write to this repository: prune is refused.
+    #[serde(default)]
+    pub shared: bool,
 }
 
 /// Partial update. Absent fields are kept; `null` clears optional fields.
@@ -56,7 +64,10 @@ pub struct RepositoryPatch {
     #[serde(default, deserialize_with = "double_option")]
     #[schema(value_type = Option<String>, nullable)]
     pub check_cron: Option<Option<String>>,
+    pub check_read_data: Option<bool>,
+    pub timezone: Option<String>,
     pub keep_delete: Option<String>,
+    pub shared: Option<bool>,
 }
 
 /// Whether each secret reference currently resolves. Values are never returned.
@@ -195,6 +206,9 @@ pub async fn create(
             .keep_delete
             .unwrap_or_else(|| domain::DEFAULT_KEEP_DELETE.into()),
         maintenance_overlap: false,
+        check_read_data: b.check_read_data,
+        timezone: b.timezone.unwrap_or_else(|| "UTC".into()),
+        shared: b.shared,
     };
     let prefix = format!(
         "repositories[{}]",
@@ -251,7 +265,8 @@ pub async fn get(
     ))
 }
 
-/// Update a repository's name, credentials references, schedules or deletion grace.
+/// Update a repository's name, credential references, schedules, deletion grace or
+/// sharing.
 #[utoipa::path(patch, path = "/repositories/{id}", tag = "repositories",
     request_body = RepositoryPatch, params(("id" = Uuid, Path)),
     responses((status = 200, body = RepositoryView), (status = 404, body = Problem),
@@ -300,8 +315,17 @@ pub async fn update(
             if let Some(v) = p.check_cron {
                 r.check_cron = v;
             }
+            if let Some(v) = p.check_read_data {
+                r.check_read_data = v;
+            }
+            if let Some(v) = p.timezone {
+                r.timezone = v;
+            }
             if let Some(v) = p.keep_delete {
                 r.keep_delete = v;
+            }
+            if let Some(v) = p.shared {
+                r.shared = v;
             }
             Ok(r.clone())
         })

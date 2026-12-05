@@ -31,8 +31,12 @@ use crate::domain;
 use crate::engine::{CancelToken, OpContext, ProgressHandle};
 use crate::events::EventBus;
 use crate::metrics::Counters;
-use crate::ops::{OpError, OpKind, OpParams, OpState, Operation, Progress, RunState, category};
-use crate::store::{self, Enqueued, Finish, NewOp, RepositoryIdentity, Store, StoreError};
+use crate::ops::{
+    ForgetParams, OpError, OpKind, OpParams, OpState, Operation, Progress, RunState, category,
+};
+use crate::store::{
+    self, Enqueued, Finish, NewOp, RepoSchedule, RepositoryIdentity, Store, StoreError,
+};
 
 /// How often the loop re-evaluates schedules and due retries without being woken.
 const POLL: Duration = Duration::from_secs(5);
@@ -60,6 +64,12 @@ pub enum SchedulerError {
     RepositoryNotFound,
     #[error("the service is shutting down")]
     ShuttingDown,
+    #[error("{0}")]
+    MaintenanceBlocked(&'static str),
+    #[error("other programs write to this repository; prune is not allowed")]
+    RepositoryShared,
+    #[error("nothing to do: request forget, prune or both")]
+    NothingRequested,
 }
 
 struct Worker {
@@ -217,6 +227,9 @@ impl Scheduler {
             );
             for op in &interrupted {
                 self.publish_op(op.id).await;
+                if op.kind == OpKind::Prune {
+                    self.queue_check_after_prune(op.repository_id).await;
+                }
             }
             self.spawn_reconcile(interrupted);
         }
@@ -356,7 +369,177 @@ impl Scheduler {
                     "scheduled tick coalesced with a queued run (or no enabled destinations)"),
             }
         }
+        for r in &cur.file.repositories {
+            for (schedule, expr) in [
+                (RepoSchedule::Maintenance, &r.maintenance_cron),
+                (RepoSchedule::Check, &r.check_cron),
+            ] {
+                let Some(expr) = expr else { continue };
+                self.repository_tick(r, schedule, expr, now, attempts)
+                    .await?;
+            }
+        }
         Ok(())
+    }
+
+    /// One repository schedule: queues forget + prune (maintenance) or a check when due.
+    async fn repository_tick(
+        &self,
+        r: &domain::Repository,
+        schedule: RepoSchedule,
+        expr: &str,
+        now: Timestamp,
+        attempts: u32,
+    ) -> Result<(), StoreError> {
+        let Ok(sched) = cron::Schedule::parse(expr, &r.timezone) else {
+            return Ok(());
+        };
+        let last = match self
+            .0
+            .store
+            .repository_schedule_state(r.id, schedule)
+            .await?
+        {
+            Some((c, tz, last)) if c == expr && tz == r.timezone => last.parse().ok(),
+            _ => None,
+        };
+        let Some(last) = last else {
+            self.0
+                .store
+                .reset_repository_schedule(r.id, schedule, expr, &r.timezone, &store::ts(now))
+                .await?;
+            return Ok(());
+        };
+        let Some(tick) = sched.due(last, now) else {
+            return Ok(());
+        };
+        let params = OpParams {
+            scheduled_for: Some(store::ts(tick)),
+            ..Default::default()
+        };
+        let op = |kind, params: OpParams, max_attempts| NewOp {
+            kind,
+            repository_id: r.id,
+            params,
+            max_attempts,
+            idempotency_key: None,
+        };
+        let ops = match schedule {
+            RepoSchedule::Maintenance => vec![
+                op(
+                    OpKind::Forget,
+                    OpParams {
+                        forget: Some(ForgetParams::default()),
+                        ..params.clone()
+                    },
+                    attempts,
+                ),
+                op(OpKind::Prune, params, 1),
+            ],
+            RepoSchedule::Check => vec![op(
+                OpKind::Check,
+                OpParams {
+                    read_data: r.check_read_data,
+                    ..params
+                },
+                attempts,
+            )],
+        };
+        let ids = self
+            .0
+            .store
+            .enqueue_scheduled_repository_ops(r.id, schedule, &store::ts(tick), &ops)
+            .await?;
+        tracing::info!(repository = %r.id, schedule = schedule.as_str(), tick = %tick,
+            queued = ids.len(), "repository schedule due");
+        for id in ids {
+            self.publish_op(id).await;
+        }
+        Ok(())
+    }
+
+    /// Queues the metadata check that must succeed before the next forget/prune, after a
+    /// prune that did not finish cleanly (PLAN.md §5). Deduplicated with a pending one.
+    async fn queue_check_after_prune(&self, repository_id: Uuid) {
+        let new = NewOp {
+            kind: OpKind::Check,
+            repository_id,
+            params: OpParams {
+                reason: Some("prune_unfinished".into()),
+                ..Default::default()
+            },
+            max_attempts: self.limits().retry_attempts,
+            idempotency_key: None,
+        };
+        match self.0.store.enqueue_op(&new).await {
+            Ok((id, created)) => {
+                if created {
+                    tracing::warn!(repository = %repository_id, operation = %id,
+                        "prune did not finish cleanly; integrity check queued");
+                    self.publish_op(id).await;
+                }
+                self.0.wake.notify_one();
+            }
+            Err(e) => tracing::error!(error = %e, "queuing a check after prune failed"),
+        }
+    }
+
+    /// Queues maintenance of a repository: a forget (limited to `approved` snapshot ids if
+    /// given) and/or a prune, in that order. Returns (operation ids, newly queued).
+    pub async fn enqueue_maintenance(
+        &self,
+        repository_id: Uuid,
+        forget: Option<ForgetParams>,
+        prune: bool,
+        idempotency_key: Option<String>,
+    ) -> Result<Vec<(Uuid, bool)>, SchedulerError> {
+        if forget.is_none() && !prune {
+            return Err(SchedulerError::NothingRequested);
+        }
+        let repo = self
+            .0
+            .config
+            .current()
+            .file
+            .repositories
+            .iter()
+            .find(|r| r.id == repository_id)
+            .cloned()
+            .ok_or(SchedulerError::RepositoryNotFound)?;
+        if prune && repo.shared {
+            return Err(SchedulerError::RepositoryShared);
+        }
+        if let Some(b) = self.0.store.maintenance_blocked(repository_id).await? {
+            return Err(SchedulerError::MaintenanceBlocked(b.message));
+        }
+        let mut out = vec![];
+        if let Some(f) = forget {
+            let params = OpParams {
+                forget: Some(f),
+                ..Default::default()
+            };
+            out.push(
+                self.enqueue_repository_op(
+                    OpKind::Forget,
+                    repository_id,
+                    params,
+                    idempotency_key.clone(),
+                )
+                .await?,
+            );
+        }
+        if prune {
+            out.push(
+                self.enqueue_repository_op(
+                    OpKind::Prune,
+                    repository_id,
+                    OpParams::default(),
+                    idempotency_key,
+                )
+                .await?,
+            );
+        }
+        Ok(out)
     }
 
     /// Queues a manual run. `repos` empty means every enabled destination.
@@ -450,7 +633,8 @@ impl Scheduler {
         let max_attempts = match kind {
             // Init is not retried: a partly written repository needs a human decision.
             // Neither is a restore: a retry would meet the partial output of the first try.
-            OpKind::Init | OpKind::Restore => 1,
+            // Nor a prune: a failed prune needs a check first (PLAN.md §5).
+            OpKind::Init | OpKind::Restore | OpKind::Prune => 1,
             _ => self.limits().retry_attempts,
         };
         let (id, created) = self
@@ -621,6 +805,27 @@ impl Scheduler {
                     continue;
                 }
             }
+            if op.kind.is_maintenance()
+                && let Some(b) = self.0.store.maintenance_blocked(repo).await?
+            {
+                tracing::warn!(operation = %op.id, repository = %repo, code = b.code,
+                    "maintenance refused until a check succeeds");
+                self.finish_without_running(
+                    &op,
+                    Finish {
+                        state: OpState::Failed,
+                        error: Some(OpError::new(
+                            category::MAINTENANCE_BLOCKED,
+                            Some(b.message.into()),
+                        )),
+                        snapshot_id: None,
+                        result: None,
+                        retry_at: None,
+                    },
+                )
+                .await?;
+                continue;
+            }
             let job = match resolve_job(&cur.file, self.0.config.restore_root(), &op) {
                 Ok(job) => job,
                 Err(()) => {
@@ -775,13 +980,20 @@ impl Scheduler {
                 retry_at: None,
             },
             // A restore stopped part-way left partial output: report it, never re-run it.
-            Err(f) if f.category == category::CANCELLED && for_shutdown && op.kind == OpKind::Restore => {
+            // A prune stopped part-way needs a check before the next one.
+            Err(f)
+                if f.category == category::CANCELLED
+                    && for_shutdown
+                    && matches!(op.kind, OpKind::Restore | OpKind::Prune) =>
+            {
+                let detail = if op.kind == OpKind::Restore {
+                    "the service stopped during the restore; the target may hold partial output"
+                } else {
+                    "the service stopped during the prune; a check runs before further maintenance"
+                };
                 Finish {
                     state: OpState::Interrupted,
-                    error: Some(OpError::new(
-                        category::INTERRUPTED,
-                        Some("the service stopped during the restore; the target may hold partial output".into()),
-                    )),
+                    error: Some(OpError::new(category::INTERRUPTED, Some(detail.into()))),
                     snapshot_id: None,
                     result: None,
                     retry_at: None,
@@ -839,6 +1051,19 @@ impl Scheduler {
             }
         };
         self.record_evidence(&op, &input, &result).await;
+        if op.kind == OpKind::Prune
+            && finish.state != OpState::Succeeded
+            && self
+                .0
+                .store
+                .maintenance_blocked(op.repository_id)
+                .await
+                .ok()
+                .flatten()
+                .is_some()
+        {
+            self.queue_check_after_prune(op.repository_id).await;
+        }
         if finish.state.is_terminal() || finish.state == OpState::RetryWait {
             let label = match finish.state {
                 OpState::RetryWait => "failed",
@@ -1042,6 +1267,12 @@ fn resolve_job(
             repository,
             read_data: op.params.read_data,
         },
+        OpKind::Forget => Job::Forget {
+            scopes: crate::maintenance::scopes(file, repository.id),
+            approved: op.params.forget.as_ref().and_then(|f| f.approved.clone()),
+            repository,
+        },
+        OpKind::Prune => Job::Prune { repository },
         OpKind::Backup => {
             let source = file
                 .sources

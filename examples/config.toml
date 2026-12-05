@@ -25,8 +25,10 @@ name = "NAS"
 backend = "local"
 location = "/repositories/nas"
 password = { file = "/run/secrets/nas_password" }
-maintenance_cron = "0 3 * * 0"
-keep_delete = "48h"
+timezone = "Australia/Melbourne"  # for maintenance_cron and check_cron (default UTC)
+maintenance_cron = "0 3 * * 0"    # forget by retention policy, then prune
+check_cron = "0 5 * * *"          # metadata check; check_read_data = true reads everything
+keep_delete = "48h"               # deferred deletion grace for prune (>= 23h)
 
 [[repositories]]
 id = "22222222-2222-4222-8222-222222222222"

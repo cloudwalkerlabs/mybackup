@@ -306,7 +306,9 @@ paths:
     patch:
       tags:
       - repositories
-      summary: Update a repository's name, credentials references, schedules or deletion grace.
+      summary: |-
+        Update a repository's name, credential references, schedules, deletion grace or
+        sharing.
       operationId: update
       parameters:
       - name: id
@@ -434,6 +436,108 @@ paths:
               schema:
                 $ref: '#/components/schemas/Operation'
         '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /repositories/{id}/maintenance:
+    post:
+      tags:
+      - maintenance
+      summary: |-
+        Queue approved maintenance: a forget of the approved snapshots (revalidated against the
+        policy when it runs) and/or a prune. Both run alone on the repository: they wait for
+        running backups, restores and reads, and nothing new starts there while they wait.
+        Refused while a check must succeed first (`maintenance_blocked`) and, for prune, on
+        shared repositories (`repository_shared`).
+      operationId: queue
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: Idempotency-Key
+        in: header
+        description: Client-chosen key; repeats return the same operations
+        required: false
+        schema:
+          type:
+          - string
+          - 'null'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MaintenanceRequest'
+        required: true
+      responses:
+        '202':
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaintenanceAccepted'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /repositories/{id}/maintenance/preview:
+    post:
+      tags:
+      - maintenance
+      summary: |-
+        Preview maintenance: per source, which snapshots the destination's retention policy keeps
+        (and why) or forgets, plus a prune estimate. Reads only; nothing is changed. Approve by
+        passing `forget` (the snapshot ids) to `POST /repositories/{id}/maintenance`.
+      operationId: preview
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        description: Optional
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PreviewRequest'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MaintenancePreview'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: A check or maintenance runs or waits
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '502':
           content:
             application/json:
               schema:
@@ -1552,6 +1656,55 @@ components:
       - dir
       - symlink
       - other
+    ForgetParams:
+      type: object
+      description: Forget parameters, fixed when the forget is queued.
+      properties:
+        approved:
+          type:
+          - array
+          - 'null'
+          items:
+            type: string
+          description: |-
+            Snapshot ids approved from a preview: only these may be removed, and only if the
+            policy still selects them when the forget runs. Absent: apply the policy as it is
+            then (scheduled maintenance).
+    ForgetResult:
+      type: object
+      description: What a finished forget removed and why other snapshots stayed.
+      required:
+      - removed
+      - kept
+      - unmanaged
+      properties:
+        kept:
+          type: integer
+          format: int64
+          description: Managed snapshots kept by their destination's retention policy.
+          minimum: 0
+        no_longer_selected:
+          type: array
+          items:
+            type: string
+          description: 'Approved, but the policy keeps them now (new configuration or snapshots): kept.'
+        not_approved:
+          type: array
+          items:
+            type: string
+          description: 'Selected by the policy now but not in the approved list: kept.'
+        removed:
+          type: array
+          items:
+            type: string
+          description: Snapshot ids removed.
+        unmanaged:
+          type: integer
+          format: int64
+          description: |-
+            Snapshots no retention policy applies to (external, other or removed sources,
+            disabled destinations): never touched.
+          minimum: 0
     Health:
       type: object
       description: Global protection status. Separate from daemon readiness (`/health/ready`).
@@ -1781,6 +1934,84 @@ components:
                 type: string
                 description: IANA time zone for `cron`.
             additionalProperties: false
+    MaintenanceAccepted:
+      type: object
+      required:
+      - operations
+      properties:
+        operations:
+          type: array
+          items:
+            $ref: '#/components/schemas/Operation'
+          description: 'The queued operations: `forget` first, then `prune`.'
+    MaintenanceOutcome:
+      type: object
+      required:
+      - kind
+      - state
+      - finished_at
+      properties:
+        error_category:
+          type:
+          - string
+          - 'null'
+        finished_at:
+          type: string
+        kind:
+          $ref: '#/components/schemas/OpKind'
+        state:
+          $ref: '#/components/schemas/OpState'
+    MaintenancePreview:
+      allOf:
+      - $ref: '#/components/schemas/RetentionPlan'
+      - type: object
+        required:
+        - repository_id
+        - generated_at
+        - config_revision
+        - notices
+        - blocked
+        properties:
+          blocked:
+            type: boolean
+            description: Forget/prune would be refused now (see `notices`).
+          config_revision:
+            type: string
+            description: Configuration revision the plan was computed with.
+          generated_at:
+            type: string
+          notices:
+            type: array
+            items:
+              $ref: '#/components/schemas/Notice'
+          prune:
+            oneOf:
+            - $ref: '#/components/schemas/PruneResult'
+              description: What prune would do on the repository as it is now (before forgetting anything).
+            - type: 'null'
+          repository_id:
+            type: string
+            format: uuid
+    MaintenanceRequest:
+      type: object
+      properties:
+        forget:
+          type:
+          - array
+          - 'null'
+          items:
+            type: string
+          description: |-
+            Snapshot ids approved for removal, usually `forget` of a preview. Only these are
+            removed, and only if the policy still selects them when the forget runs. Omit (or
+            send an empty list) to skip forget. Scheduled maintenance (`maintenance_cron`)
+            applies the policy without approval.
+        prune:
+          type: boolean
+          description: |-
+            Prune after forgetting. Unused data is marked, and deleted by a later prune once
+            older than `keep_delete`.
+      additionalProperties: false
     NewRepository:
       type: object
       required:
@@ -1795,6 +2026,9 @@ components:
           type:
           - string
           - 'null'
+        check_read_data:
+          type: boolean
+          description: Scheduled checks also read all pack data.
         id:
           type:
           - string
@@ -1820,6 +2054,14 @@ components:
           oneOf:
           - $ref: '#/components/schemas/S3Options'
           - type: 'null'
+        shared:
+          type: boolean
+          description: 'Other programs write to this repository: prune is refused.'
+        timezone:
+          type:
+          - string
+          - 'null'
+          description: IANA time zone for the schedules; defaults to `UTC`.
       additionalProperties: false
     NewSource:
       type: object
@@ -1863,6 +2105,20 @@ components:
           - 'null'
           description: IANA time zone; defaults to `UTC`.
       additionalProperties: false
+    Notice:
+      type: object
+      description: A condition worth reading before approving. `code` is stable.
+      required:
+      - code
+      - message
+      properties:
+        code:
+          type: string
+          description: |-
+            `unmanaged_snapshots`, `no_policy`, `repository_shared`, `prune_estimate_before_forget`,
+            `maintenance_blocked`.
+        message:
+          type: string
     OpError:
       type: object
       required:
@@ -1888,17 +2144,33 @@ components:
       - init
       - check
       - restore
+      - forget
+      - prune
     OpParams:
       type: object
       description: Operation parameters.
       properties:
+        forget:
+          oneOf:
+          - $ref: '#/components/schemas/ForgetParams'
+          - type: 'null'
         read_data:
           type: boolean
           description: 'Check: read and verify all pack data, not only metadata.'
+        reason:
+          type:
+          - string
+          - 'null'
+          description: Queued automatically, e.g. a check after a prune that did not finish cleanly.
         restore:
           oneOf:
           - $ref: '#/components/schemas/RestoreParams'
           - type: 'null'
+        scheduled_for:
+          type:
+          - string
+          - 'null'
+          description: Queued by a repository schedule for this cron instant (UTC).
     OpResult:
       type: object
       description: Result details of a finished operation. Fields depend on the kind.
@@ -1940,6 +2212,10 @@ components:
           - 'null'
           format: int64
           minimum: 0
+        forget:
+          oneOf:
+          - $ref: '#/components/schemas/ForgetResult'
+          - type: 'null'
         item_errors:
           type:
           - integer
@@ -1953,6 +2229,10 @@ components:
           type:
           - string
           - 'null'
+        prune:
+          oneOf:
+          - $ref: '#/components/schemas/PruneResult'
+          - type: 'null'
         repository_identity:
           type:
           - string
@@ -2298,6 +2578,15 @@ components:
           - string
           - 'null'
           description: Pass as `cursor` to get the next (older) page; absent on the last page.
+    PreviewRequest:
+      type: object
+      properties:
+        prune:
+          type:
+          - boolean
+          - 'null'
+          description: Also estimate what prune would do (reads the whole index). Default `true`.
+      additionalProperties: false
     Problem:
       type: object
       description: Problem details (RFC 9457). `code` is stable; `title`/`detail` are for humans.
@@ -2359,6 +2648,45 @@ components:
           format: int64
           description: Bytes written to the repository so far (after deduplication and compression).
           minimum: 0
+    PruneResult:
+      type: object
+      description: What a finished prune did. Data is never deleted at once (ADR 0002).
+      required:
+      - packs_marked
+      - packs_repacked
+      - marked_packs_deleted
+      - marked_packs_recovered
+      - bytes_unused
+      - keep_delete
+      properties:
+        bytes_unused:
+          type: integer
+          format: int64
+          description: Bytes of data no snapshot references (freed once the marked packs are deleted).
+          minimum: 0
+        keep_delete:
+          type: string
+          description: Deletion grace used, e.g. `48h`.
+        marked_packs_deleted:
+          type: integer
+          format: int64
+          description: Packs marked by an earlier prune, older than the grace, now deleted.
+          minimum: 0
+        marked_packs_recovered:
+          type: integer
+          format: int64
+          description: Packs marked by an earlier prune that are referenced again and were recovered.
+          minimum: 0
+        packs_marked:
+          type: integer
+          format: int64
+          description: Unused packs marked for deletion; deleted by a later prune after `keep_delete`.
+          minimum: 0
+        packs_repacked:
+          type: integer
+          format: int64
+          description: Partly used packs whose live data was rewritten into new packs.
+          minimum: 0
     Reason:
       type: object
       description: Why a status is what it is. `code` is stable.
@@ -2402,7 +2730,10 @@ components:
           type:
           - string
           - 'null'
-          description: Five-field cron expression for integrity checks (scheduled from M4).
+          description: Five-field cron expression for scheduled integrity checks.
+        check_read_data:
+          type: boolean
+          description: Scheduled checks also read and verify all pack data (downloads the repository).
         id:
           type: string
           format: uuid
@@ -2415,7 +2746,10 @@ components:
           type:
           - string
           - 'null'
-          description: Five-field cron expression for forget/prune (scheduled from M4).
+          description: |-
+            Five-field cron expression for scheduled maintenance: apply every destination's
+            retention policy (forget), then prune. Setting it declares that this service owns
+            maintenance of the repository.
         maintenance_overlap:
           type: boolean
           description: Overlapping maintenance with backups is not supported in v1; must be `false`.
@@ -2429,6 +2763,15 @@ components:
           - $ref: '#/components/schemas/S3Options'
             description: Required for `s3`, forbidden for `local`.
           - type: 'null'
+        shared:
+          type: boolean
+          description: |-
+            Other programs (Restic, Rustic, another instance) may write to this repository.
+            Prune is then refused and `maintenance_cron` is not allowed: this service cannot
+            keep their backups from overlapping a prune (PLAN.md §11).
+        timezone:
+          type: string
+          description: IANA time zone for `maintenance_cron` and `check_cron`.
       additionalProperties: false
     RepositoryHealth:
       type: object
@@ -2437,6 +2780,7 @@ components:
       - name
       - status
       - reasons
+      - maintenance_blocked
       properties:
         last_check_at:
           type:
@@ -2464,16 +2808,42 @@ components:
           type:
           - string
           - 'null'
+        last_forget_success_at:
+          type:
+          - string
+          - 'null'
         last_full_check_success_at:
           type:
           - string
           - 'null'
+        last_maintenance:
+          oneOf:
+          - $ref: '#/components/schemas/MaintenanceOutcome'
+            description: Latest finished forget or prune.
+          - type: 'null'
         last_ok_at:
           type:
           - string
           - 'null'
+        last_prune_success_at:
+          type:
+          - string
+          - 'null'
+        maintenance_blocked:
+          type: boolean
+          description: Forget and prune are refused until an integrity check succeeds.
         name:
           type: string
+        next_check_at:
+          type:
+          - string
+          - 'null'
+          description: Next scheduled check (UTC), if `check_cron` is set.
+        next_maintenance_at:
+          type:
+          - string
+          - 'null'
+          description: Next scheduled maintenance (UTC), if `maintenance_cron` is set.
         reachable:
           type:
           - boolean
@@ -2497,6 +2867,10 @@ components:
         check_cron:
           type:
           - string
+          - 'null'
+        check_read_data:
+          type:
+          - boolean
           - 'null'
         keep_delete:
           type:
@@ -2526,6 +2900,14 @@ components:
           oneOf:
           - $ref: '#/components/schemas/SecretRef'
           - type: 'null'
+        shared:
+          type:
+          - boolean
+          - 'null'
+        timezone:
+          type:
+          - string
+          - 'null'
       additionalProperties: false
     RepositorySnapshots:
       type: object
@@ -2789,6 +3171,33 @@ components:
           format: int32
           minimum: 0
       additionalProperties: false
+    RetentionPlan:
+      type: object
+      required:
+      - sources
+      - forget
+      - kept
+      - unmanaged
+      properties:
+        forget:
+          type: array
+          items:
+            type: string
+          description: Snapshot ids the policies select for removal, oldest first.
+        kept:
+          type: integer
+          format: int64
+          description: Snapshots kept by an applied policy.
+          minimum: 0
+        sources:
+          type: array
+          items:
+            $ref: '#/components/schemas/SourcePlan'
+        unmanaged:
+          type: integer
+          format: int64
+          description: Snapshots no applied policy covers; never forgotten.
+          minimum: 0
     Run:
       type: object
       description: A run with its destination operations.
@@ -2927,6 +3336,28 @@ components:
       - missing
       - unreadable
       - empty
+    SnapshotDecision:
+      type: object
+      required:
+      - snapshot_id
+      - time
+      - keep
+      - reasons
+      properties:
+        incomplete:
+          type: boolean
+          description: The snapshot skipped unreadable source items.
+        keep:
+          type: boolean
+        reasons:
+          type: array
+          items:
+            type: string
+          description: Why it is kept, e.g. `last`, `daily`, `last complete snapshot`; empty when forgotten.
+        snapshot_id:
+          type: string
+        time:
+          type: string
     SnapshotPath:
       type: object
       description: |-
@@ -3142,6 +3573,35 @@ components:
           - string
           - 'null'
       additionalProperties: false
+    SourcePlan:
+      type: object
+      required:
+      - source_id
+      - source_name
+      - retention
+      - applied
+      - snapshot_count
+      - snapshots
+      properties:
+        applied:
+          type: boolean
+          description: 'False when the source or destination is disabled: its snapshots are left alone.'
+        retention:
+          $ref: '#/components/schemas/Retention'
+        snapshot_count:
+          type: integer
+          format: int64
+          minimum: 0
+        snapshots:
+          type: array
+          items:
+            $ref: '#/components/schemas/SnapshotDecision'
+          description: Decisions, newest first (empty when not applied).
+        source_id:
+          type: string
+          format: uuid
+        source_name:
+          type: string
     SourceSnapshots:
       type: object
       required:
@@ -3292,6 +3752,8 @@ tags:
   description: Queued, running and finished operations; events
 - name: snapshots
   description: 'Snapshots: browse, download files, restore'
+- name: maintenance
+  description: 'Retention (forget) and prune: preview and approve'
 - name: health
   description: Protection and repository health
 - name: system

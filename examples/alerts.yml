@@ -37,10 +37,23 @@ groups:
           summary: "Repository {{ $labels.repository_id }} could not be reached"
 
       - alert: BackupRepositoryNotChecked
-        # No successful integrity check for two weeks (checks are manual until M4).
+        # No successful integrity check for two weeks (schedule them with check_cron).
         expr: time() - backup_manager_last_repository_check_success_timestamp_seconds{check_type="metadata"} > 14 * 86400
         annotations:
           summary: "Repository {{ $labels.repository_id }} has not passed a check for 14 days"
+
+      - alert: BackupRepositoryMaintenanceBlocked
+        # A prune did not finish cleanly or a check found problems: forget/prune refused.
+        expr: backup_manager_repository_maintenance_blocked == 1
+        for: 6h
+        annotations:
+          summary: "Maintenance of repository {{ $labels.repository_id }} is blocked until a check succeeds"
+
+      - alert: BackupRepositoryNotPruned
+        # Only meaningful for repositories with maintenance_cron; adjust to the schedule.
+        expr: time() - backup_manager_last_repository_maintenance_success_timestamp_seconds{operation_type="prune"} > 21 * 86400
+        annotations:
+          summary: "Repository {{ $labels.repository_id }} has not been pruned for 21 days"
 
       - alert: BackupSchedulerStalled
         expr: time() - backup_manager_scheduler_last_tick_timestamp_seconds > 300

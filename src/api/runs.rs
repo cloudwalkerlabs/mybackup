@@ -54,6 +54,17 @@ impl From<SchedulerError> for ApiError {
                 "shutting_down",
                 e.to_string(),
             ),
+            SchedulerError::MaintenanceBlocked(_) => {
+                Self::new(StatusCode::CONFLICT, "maintenance_blocked", e.to_string())
+            }
+            SchedulerError::RepositoryShared => {
+                Self::new(StatusCode::CONFLICT, "repository_shared", e.to_string())
+            }
+            SchedulerError::NothingRequested => Self::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "nothing_requested",
+                e.to_string(),
+            ),
         }
     }
 }
@@ -67,7 +78,9 @@ fn location(path: String) -> HeaderMap {
 }
 
 /// Optional JSON body: empty means defaults.
-fn optional_body<T: serde::de::DeserializeOwned + Default>(b: &Bytes) -> Result<T, ApiError> {
+pub(super) fn optional_body<T: serde::de::DeserializeOwned + Default>(
+    b: &Bytes,
+) -> Result<T, ApiError> {
     if b.iter().all(u8::is_ascii_whitespace) {
         return Ok(T::default());
     }
@@ -389,7 +402,7 @@ pub async fn check(
         OpKind::Check,
         OpParams {
             read_data: req.read_data,
-            restore: None,
+            ..Default::default()
         },
     )
     .await

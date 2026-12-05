@@ -7,6 +7,7 @@ pub mod domain;
 pub mod engine;
 pub mod events;
 pub mod health;
+pub mod maintenance;
 pub mod metrics;
 pub mod ops;
 pub mod recovery;
