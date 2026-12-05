@@ -333,6 +333,28 @@ impl OpenRepo {
     /// Back up local paths as one snapshot tagged with the stable source id.
     /// Consumes the handle: indexing for backup takes ownership of the repository.
     pub fn backup(self, req: &BackupRequest) -> EngineResult<BackupOutcome> {
+        self.backup_with(req, |opts, paths| {
+            LocalSource::new(
+                opts.ignore_save_opts,
+                &opts.excludes,
+                &opts.ignore_filter_opts,
+                paths,
+            )
+        })
+    }
+
+    /// Backup with an arbitrary source; used by tests to inject gated/panicking sources.
+    pub(crate) fn backup_with<S, F>(
+        self,
+        req: &BackupRequest,
+        make_source: F,
+    ) -> EngineResult<BackupOutcome>
+    where
+        S: rustic_core::ReadSource + 'static,
+        S::Open: Send,
+        S::Iter: Send,
+        F: FnOnce(&BackupOptions, &[PathBuf]) -> RusticResult<S>,
+    {
         check_cancel(&self.ctx)?;
         if req.paths.is_empty() {
             return Err(EngineError::new(
@@ -388,14 +410,8 @@ impl OpenRepo {
         let ctx = &self.ctx.clone();
         let repo = guarded(ctx, || self.repo.to_indexed_ids())?;
         let result = guarded(ctx, || {
-            let local = LocalSource::new(
-                opts.ignore_save_opts,
-                &opts.excludes,
-                &opts.ignore_filter_opts,
-                &paths,
-            )?;
             let src = CancellableSource {
-                inner: local,
+                inner: make_source(&opts, &paths)?,
                 cancel: ctx.cancel.clone(),
             };
             repo.archive(&opts, &src, snap, &paths)
