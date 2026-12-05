@@ -30,7 +30,7 @@ Instructions for coding agents (Claude Code, Codex, etc.) working in this reposi
 cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
 cargo test                                  # unit + local-backend integration tests
-scripts/minio.sh start && cargo test -- --ignored s3   # S3-compatible tests (podman/docker)
+scripts/s3-test.sh start && eval "$(scripts/s3-test.sh env)" && cargo test -- --ignored s3
 scripts/restic-compat.sh                    # cross-compat with official restic (container)
 scripts/build-musl.sh                       # x86_64 + aarch64 musl builds via `cross`
 ```

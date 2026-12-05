@@ -1,5 +1,5 @@
 //! M0 engine round-trip tests. Local backend always runs; S3 variants are `#[ignore]`
-//! and need `BM_TEST_S3_ENDPOINT` (see scripts/minio.sh).
+//! and need `BM_TEST_S3_ENDPOINT` (see scripts/s3-test.sh).
 
 mod common;
 
