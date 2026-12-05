@@ -1,0 +1,49 @@
+# Example deployment of backup-manager with Docker Compose. See docs/installation.md.
+#
+# Prepare the host directories once (the container runs as uid/gid 65532 by default):
+#   mkdir -p state restore repositories secrets
+#   openssl rand -base64 24 > secrets/admin_password      # web UI / API password (user admin)
+#   openssl rand -base64 32 > secrets/repository_password  # Rustic/Restic repository key
+#   sudo chown -R 65532:65532 state restore repositories secrets
+#   chmod 0700 secrets && chmod 0400 secrets/*
+# Then: docker compose up -d, open http://127.0.0.1:8080 and add a source for /sources/...
+#
+# KEEP secrets/repository_password SOMEWHERE ELSE TOO: without it the backups are unreadable.
+name: backup-manager
+
+services:
+  backup-manager:
+    image: ${BACKUP_MANAGER_IMAGE:-ghcr.io/cloudwalkerlabs/mybackup:0.1}
+    restart: unless-stopped
+    # Must be able to read everything below /sources. Run as root ("0:0") only if the data
+    # is not readable otherwise; ownership is restored only when running as root.
+    user: "${BACKUP_MANAGER_UID:-65532}:${BACKUP_MANAGER_GID:-65532}"
+    environment:
+      BACKUP_ADMIN_PASSWORD_FILE: /run/secrets/admin_password
+      TZ: UTC                       # schedules use their own IANA time zone setting
+    secrets: [admin_password, repository_password]
+    ports:
+      # Loopback only: HTTP Basic is not encrypted. Put a TLS reverse proxy in front to
+      # reach it from elsewhere (docs/security.md).
+      - "127.0.0.1:${BACKUP_MANAGER_PORT:-8080}:8080"
+    volumes:
+      # What to back up, read-only. Add one line per directory.
+      - /srv/data:/sources/data:ro
+      # Configuration (config.toml), operational state and stored secrets. Back this up.
+      - ./state:/state
+      # Restores are written into new directories below here, never in place.
+      - ./restore:/restore
+      # A local repository. Use another disk or machine than the sources; S3 needs no mount.
+      - ./repositories:/repositories
+    stop_grace_period: 45s          # running backups are cancelled and resume after restart
+    # The image's HEALTHCHECK runs `backup-manager health` (readiness, authenticated).
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: [/tmp]
+
+secrets:
+  admin_password:
+    file: ./secrets/admin_password
+  repository_password:
+    file: ./secrets/repository_password
