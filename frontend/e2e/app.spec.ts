@@ -1,0 +1,265 @@
+// End-to-end: every user requirement through the UI against the real API (PLAN.md §14 M5).
+import fs from 'node:fs';
+import path from 'node:path';
+import { data, dir, expect, expectAccessible, test } from './fixtures';
+
+test.describe.configure({ mode: 'serial' });
+
+test('empty state explains what to do and is accessible', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'Nothing is protected yet' })).toBeVisible();
+  await expectAccessible(page);
+  await page.getByRole('link', { name: 'Repositories' }).click();
+  await expect(page.getByRole('heading', { name: 'No repositories yet' })).toBeVisible();
+});
+
+test('wizard: protect a folder with a new repository and run the first backup', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Protect a folder' }).first().click();
+
+  // Step 1: validation happens before moving on.
+  await page.getByRole('button', { name: 'Next' }).click();
+  await expect(page.getByRole('alert')).toHaveText('Give the source a name.');
+  await page.getByLabel('Name').fill('Documents');
+  await page.getByLabel('Folders to back up').fill('relative/path');
+  await page.getByRole('button', { name: 'Next' }).click();
+  await expect(page.getByRole('alert')).toContainText('not an absolute path');
+  await page.getByLabel('Folders to back up').fill(`${data('docs')}\n${data('media')}`);
+  await page.getByLabel('Exclude').fill('**/*.tmp');
+  await expectAccessible(page);
+  await page.getByRole('button', { name: 'Next' }).click();
+
+  // Step 2: create a repository inline.
+  await expect(page.getByRole('heading', { name: 'Destinations' })).toBeFocused();
+  await page.getByRole('button', { name: 'Add a new repository…' }).click();
+  await page.getByLabel('Name', { exact: true }).fill('Local disk');
+  await page.getByRole('textbox', { name: 'Directory' }).fill(path.join(dir, 'repos/local'));
+  await page.getByLabel('Repository password', { exact: true }).fill('repo-secret-1');
+  await page.getByRole('button', { name: 'Add repository' }).click();
+  await expect(page.getByRole('checkbox', { name: /Local disk/ })).toBeChecked();
+  await page.getByRole('button', { name: 'Next' }).click();
+
+  // Step 3: schedule and retention.
+  await page.getByLabel('Schedule').selectOption('daily');
+  await page.getByLabel('Time of day').fill('03:15');
+  await expect(page.getByText('Daily at 03:15')).toBeVisible();
+  await page.getByLabel('Daily').fill('10');
+  await page.getByRole('button', { name: 'Next' }).click();
+
+  // Step 4: review and save.
+  await expect(page.getByText('Keep 10 daily, 4 weekly, 6 monthly')).toBeVisible();
+  await page.getByRole('button', { name: 'Save and protect' }).click();
+
+  await expect(page.getByRole('heading', { level: 1, name: 'Documents' })).toBeVisible();
+  // The repository is created, then the backup runs: the source becomes protected.
+  await expect(page.locator('.page-head').getByText('Protected', { exact: true })).toBeVisible({
+    timeout: 45_000,
+  });
+  await expect(page.getByRole('table').first()).toContainText('Local disk');
+
+  // The password value is stored by the server, not in the config file.
+  const config = fs.readFileSync(path.join(dir, 'state/config.toml'), 'utf8');
+  expect(config).not.toContain('repo-secret-1');
+  expect(config).toContain('/secrets/');
+  await expectAccessible(page);
+});
+
+test('partial protection is explicit, and only the failed copy is retried', async ({ page }) => {
+  // A second repository whose storage has not been set up: backups to it fail.
+  await page.goto('/repositories/new');
+  await page.getByLabel('Name', { exact: true }).fill('Offsite');
+  await page.getByRole('textbox', { name: 'Directory' }).fill(path.join(dir, 'repos/offsite'));
+  await page.getByLabel('Use an existing Restic/Rustic repository').check();
+  await page.getByLabel('Repository password', { exact: true }).fill('repo-secret-2');
+  await page.getByRole('button', { name: 'Add repository' }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Offsite' })).toBeVisible();
+
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Settings of Documents' }).click();
+  await page.getByRole('button', { name: 'Add destination' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add destination' });
+  await dialog.getByLabel('Repository').selectOption({ label: 'Offsite' });
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(dialog).toBeHidden();
+
+  await page.getByRole('button', { name: 'Back up now' }).click();
+  await expect(page.locator('.page-head').getByText('Partially protected')).toBeVisible({
+    timeout: 45_000,
+  });
+  await expect(page.getByText('has not been set up yet').first()).toBeVisible();
+
+  await page.goto('/');
+  const card = page.getByRole('article', { name: 'Documents' });
+  await expect(card.getByText('1 of 2 copies is current.')).toBeVisible();
+  await expect(card.getByText('Partially protected')).toBeVisible();
+  await expectAccessible(page);
+
+  // Fix it: set up the repository, then retry only the failed copy.
+  await page.getByRole('link', { name: 'Repositories' }).click();
+  await page.getByRole('link', { name: 'Offsite' }).click();
+  await page.getByRole('button', { name: 'Test connection' }).click();
+  await expect(page.getByText('Connection test failed.')).toBeVisible();
+  await page.getByRole('button', { name: 'Set up repository' }).click();
+  await expect(page.getByText('Repository setup queued.')).toBeVisible();
+  await expect(page.getByRole('cell', { name: 'Repository setup' })).toBeVisible();
+  await expect(
+    page.getByRole('row', { name: /Repository setup/ }).getByText('Succeeded'),
+  ).toBeVisible({ timeout: 30_000 });
+
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Settings of Documents' }).click();
+  await page.getByRole('button', { name: 'Retry failed' }).first().click();
+  await expect(page.getByText('Retrying 1 failed copy.')).toBeVisible();
+  await expect(page.locator('.page-head').getByText('Protected', { exact: true })).toBeVisible({
+    timeout: 45_000,
+  });
+  // The retry run only touched the failed destination.
+  const latest = page.getByRole('table').nth(1).getByRole('row').nth(1);
+  await expect(latest).toContainText('Offsite');
+  await expect(latest).not.toContainText('Local disk');
+});
+
+test('browse a snapshot, download a file and restore a selection', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Browse backups of Documents' }).click();
+  await expect(page.getByLabel('Snapshot')).toBeEnabled();
+  await expectAccessible(page);
+
+  // Walk down the snapshot's absolute path to the docs folder.
+  for (const part of data('docs').split('/').filter(Boolean)) {
+    await page.getByRole('link', { name: `${part}/`, exact: true }).click();
+  }
+  await expect(page.getByRole('cell', { name: 'readme.txt', exact: true })).toBeVisible();
+  await expect(page.getByText('(non-UTF-8 name)')).toBeVisible();
+
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('link', { name: 'Download readme.txt' }).click(),
+  ]);
+  expect(download.suggestedFilename()).toBe('readme.txt');
+  expect(fs.readFileSync((await download.path())!, 'utf8')).toBe('hello from the e2e test\n');
+
+  // Back and forward keep working with browser history.
+  await page.getByRole('link', { name: 'nested/' }).click();
+  await expect(page.getByRole('cell', { name: 'report.csv', exact: true })).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole('cell', { name: 'readme.txt', exact: true })).toBeVisible();
+
+  await page.getByLabel('Select readme.txt for restore').check();
+  await page.getByLabel('Select nested for restore').check();
+  await page.getByRole('link', { name: 'Restore 2 selected items' }).click();
+
+  await page.getByLabel('Folder name').fill('incident-1');
+  await page.getByRole('button', { name: 'Review' }).click();
+  await expect(page.getByText(/^2 files \(/)).toBeVisible();
+  await expectAccessible(page);
+  await page.getByRole('button', { name: 'Restore 2 files' }).click();
+  await expect(page.getByText(/Restored 2 files/)).toBeVisible({ timeout: 30_000 });
+
+  const restored = path.join(dir, 'restore/incident-1', data('docs'));
+  expect(fs.readFileSync(path.join(restored, 'readme.txt'), 'utf8')).toBe(
+    'hello from the e2e test\n',
+  );
+  expect(fs.readFileSync(path.join(restored, 'nested/report.csv'), 'utf8')).toBe('a,b\n1,2\n');
+
+  // Restoring again into the same folder stops unless overwriting is chosen.
+  await page.goBack();
+  await page.getByLabel('Select readme.txt for restore').check();
+  await page.getByLabel('Select nested for restore').check();
+  await page.getByRole('link', { name: 'Restore 2 selected items' }).click();
+  await page.getByLabel('Folder name').fill('incident-1');
+  await page.getByRole('button', { name: 'Review' }).click();
+  await expect(page.getByText('This restore cannot run:')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Restore 2 files' })).toBeDisabled();
+});
+
+test('repository cleanup preview, approval and integrity check', async ({ page }) => {
+  await page.goto('/repositories');
+  await page.getByRole('link', { name: 'Local disk' }).click();
+  await expect(page.getByText('available')).toBeVisible();
+  await page.getByRole('button', { name: 'Preview cleanup…' }).click();
+  const preview = page.getByRole('region', { name: 'Cleanup preview' });
+  await expect(preview.getByText(/No snapshot would be removed; \d+ kept/)).toBeVisible();
+  await expect(preview.getByText('Documents: 0 snapshots to remove of 2')).toBeVisible();
+  await expectAccessible(page);
+  await preview.getByRole('button', { name: 'Free unused space' }).click();
+  await expect(preview.getByText('Cleanup queued.')).toBeVisible();
+  await expect(
+    page.getByRole('row', { name: /Free unused space/ }).getByText('Succeeded'),
+  ).toBeVisible({
+    timeout: 30_000,
+  });
+
+  await page.getByRole('button', { name: 'Check integrity' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Check Local disk?' });
+  await dialog.getByRole('button', { name: 'Start check' }).click();
+  await expect(
+    page.getByRole('row', { name: /Integrity check/ }).getByText('Succeeded'),
+  ).toBeVisible({
+    timeout: 30_000,
+  });
+});
+
+test('activity lists operations in human language with filters', async ({ page }) => {
+  await page.goto('/activity');
+  await expect(
+    page.getByRole('heading', { name: /Backup of Documents to Local disk/ }).first(),
+  ).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Restore from Local disk' })).toBeVisible();
+  await page.getByRole('button', { name: 'Problems' }).click();
+  await expect(page.getByRole('heading', { name: 'Backup of Documents to Offsite' })).toBeVisible();
+  await expect(page.getByText('has not been set up yet').first()).toBeVisible();
+  await page.getByText('Details').first().click();
+  await expect(page.getByText('not_initialized').first()).toBeVisible();
+  await expectAccessible(page);
+  await page.getByRole('button', { name: 'In progress' }).click();
+  await expect(page.getByText('Nothing is running or waiting.')).toBeVisible();
+});
+
+test('settings: server info, reload and audit trail', async ({ page }) => {
+  await page.goto('/settings');
+  await expect(page.getByText('Administrator password (HTTP Basic)')).toBeVisible();
+  await expect(page.getByText(path.join(dir, 'restore'))).toBeVisible();
+  await page.getByRole('button', { name: 'Reload configuration' }).click();
+  await expect(page.getByText('The configuration file has not changed.')).toBeVisible();
+  await expect(page.getByText('Source added: Documents')).toBeVisible();
+  await expectAccessible(page);
+});
+
+test('edits are validated by the API and shown next to the field', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Settings of Documents' }).click();
+  await page.getByLabel('Time zone').fill('Mars/Olympus');
+  await page.getByRole('button', { name: 'Save settings' }).click();
+  await expect(page.getByText('unknown IANA time zone').first()).toBeVisible();
+  await page.getByLabel('Time zone').fill('Europe/Berlin');
+  await page.getByRole('button', { name: 'Save settings' }).click();
+  await expect(page.getByText('Saved.')).toBeVisible();
+});
+
+test('keyboard: skip link, navigation and dialogs work without a mouse', async ({ page }) => {
+  await page.goto('/');
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('link', { name: 'Skip to content' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#main')).toBeFocused();
+
+  // Reach the Activity link by keyboard and open it.
+  await page.getByRole('link', { name: 'Activity' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { level: 1, name: 'Activity' })).toBeVisible();
+  await expect(page.locator('#main')).toBeFocused();
+
+  // Dialogs trap focus and close with Escape.
+  await page.goto('/repositories');
+  await page.getByRole('link', { name: 'Local disk' }).focus();
+  await page.keyboard.press('Enter');
+  await page.getByRole('button', { name: 'Check integrity' }).focus();
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Check Local disk?' });
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+});

@@ -33,11 +33,15 @@ cargo test                                  # unit + local-backend integration t
 scripts/s3-test.sh start && eval "$(scripts/s3-test.sh env)" && cargo test -- --ignored s3
 scripts/restic-compat.sh target/release/backup-manager   # official restic, container, test-only
 scripts/build-musl.sh                       # x86_64 + aarch64 musl builds via `cross`
+cd frontend && npm ci && npm run lint && npm run check && npm test && npm run build
+cd frontend && npx playwright test          # browser E2E against ../target/debug/backup-manager
 ```
 
 Tests requiring external services are `#[ignore]` and gated on env vars documented in
 `docs/development.md`, so plain `cargo test` works offline after dependencies are fetched.
 CI (`.github/workflows/ci.yml`) runs all of the above plus native amd64/arm64 musl smoke tests.
+The UI (`frontend/`) only talks to the public API; regenerate its types with
+`npm run gen:api` after API changes (ADR 0009).
 
 ## Findings that bite (details in ADRs)
 

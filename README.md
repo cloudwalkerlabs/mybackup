@@ -4,20 +4,22 @@ Lightweight, self-hosted, single-node backup manager built on [Rustic](https://r
 as an embedded Rust library. Organized around protected **sources**, each backed up to one or
 more **repositories** (destinations).
 
-> **Status:** pre-alpha. M0–M4 are done: the service manages sources and repositories
-> through an authenticated REST API backed by a TOML file, backs them up on a schedule or on
-> demand to several repositories in parallel, retries failed destinations, reports health
-> and Prometheus metrics, and lets you browse snapshots, download files and restore into a
-> restore directory, and applies retention and prunes repositories (previewed or
-> scheduled). There is no UI yet (M5) and no release packaging (M6), so it is not ready
-> for real backups. See [`docs/status.md`](docs/status.md).
+> **Status:** pre-alpha. M0–M5 are done: a web UI and an authenticated REST API manage
+> sources and repositories (backed by a TOML file); the service backs them up on a schedule
+> or on demand to several repositories in parallel, retries failed destinations, reports
+> health and Prometheus metrics, lets you browse snapshots, download files and restore into
+> a restore directory, and applies retention and prunes repositories (previewed or
+> scheduled). There is no release packaging yet (M6), so it is not ready for real backups.
+> See [`docs/status.md`](docs/status.md).
 
 ## Quickstart (development)
 
 ```sh
+(cd frontend && npm ci && npm run build)        # optional: embeds the web UI
 mkdir -p /tmp/bm/restore && echo dev-password > /tmp/bm/admin
 cargo run -- --state-dir /tmp/bm/state --admin-password-file /tmp/bm/admin \
   --restore-root /tmp/bm/restore
+# open http://127.0.0.1:8080 (user admin, password dev-password)
 curl -u admin:dev-password http://127.0.0.1:8080/api/v1/info
 cargo run -- --state-dir /tmp/bm/state --admin-password-file /tmp/bm/admin backup <source> --wait
 ```
@@ -38,8 +40,9 @@ Options, config file and API usage: [`docs/configuration.md`](docs/configuration
 ## Limitations
 
 - Linux only. Local filesystem sources only.
-- No UI yet (M5). Restores go into a new directory below the restore
-  root only (no in-place restore); downloads have no HTTP `Range` support.
+- Restores go into a new directory below the restore root only (no in-place restore);
+  downloads have no HTTP `Range` support. The UI signs in with the browser's HTTP Basic
+  prompt (no logout short of closing the browser).
 - Shutdown cancels running backups; they resume (deduplicated) after the restart.
 - API edits rewrite the config file and drop its comments.
 - Restore needs ~1.3 GiB of RAM regardless of data size (see ADR 0002).
