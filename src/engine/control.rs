@@ -1,0 +1,323 @@
+//! Cancellation, progress and backend instrumentation shared by all engine operations.
+
+use std::io::Read;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use bytes::Bytes;
+use rustic_core::{
+    BytesList, FileType, Id, Progress, ProgressBars, ProgressType, ReadBackend, ReadSource,
+    ReadSourceEntry, ReadSourceOpen, RusticError, RusticProgress, RusticResult, WriteBackend,
+};
+
+/// Cooperative cancellation flag. Cloning shares the flag.
+#[derive(Debug, Clone, Default)]
+pub struct CancelToken(Arc<AtomicBool>);
+
+impl CancelToken {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// Shared, lock-light progress state for one operation. The engine writes it from worker
+/// threads; callers poll [`ProgressSnapshot`] at their own cadence (PLAN.md §6: persist
+/// progress at throttled cadence). No callback runs on engine threads.
+#[derive(Debug, Default)]
+pub struct ProgressState {
+    phase: Mutex<String>,
+    total: AtomicU64,
+    done: AtomicU64,
+    /// Bytes actually written to the repository backend (physical, after dedup/compression).
+    uploaded: AtomicU64,
+    /// Per-item errors reported by Rustic (e.g. unreadable source file).
+    item_errors: AtomicU64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgressSnapshot {
+    pub phase: String,
+    pub total: u64,
+    pub done: u64,
+    pub uploaded_bytes: u64,
+    pub item_errors: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ProgressHandle(Arc<ProgressState>);
+
+impl ProgressHandle {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn snapshot(&self) -> ProgressSnapshot {
+        ProgressSnapshot {
+            phase: self.0.phase.lock().map(|p| p.clone()).unwrap_or_default(),
+            total: self.0.total.load(Ordering::Relaxed),
+            done: self.0.done.load(Ordering::Relaxed),
+            uploaded_bytes: self.0.uploaded.load(Ordering::Relaxed),
+            item_errors: self.0.item_errors.load(Ordering::Relaxed),
+        }
+    }
+    pub(crate) fn add_uploaded(&self, n: u64) {
+        self.0.uploaded.fetch_add(n, Ordering::Relaxed);
+    }
+}
+
+/// Context passed to every engine operation.
+#[derive(Debug, Clone, Default)]
+pub struct OpContext {
+    pub cancel: CancelToken,
+    pub progress: ProgressHandle,
+    /// Test-only fault injection: fail backend writes once this many bytes were written.
+    #[doc(hidden)]
+    pub fail_writes_after_bytes: Option<u64>,
+}
+
+// ---- Rustic progress bridge -------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub(crate) struct ProgressBridge(pub ProgressHandle);
+
+impl ProgressBars for ProgressBridge {
+    fn progress(&self, _tpe: ProgressType, prefix: &str) -> Progress {
+        if let Ok(mut phase) = self.0.0.phase.lock() {
+            phase.clear();
+            phase.push_str(prefix);
+        }
+        self.0.0.total.store(0, Ordering::Relaxed);
+        self.0.0.done.store(0, Ordering::Relaxed);
+        Progress::new(PhaseProgress(self.0.clone()))
+    }
+}
+
+#[derive(Debug)]
+struct PhaseProgress(ProgressHandle);
+
+impl RusticProgress for PhaseProgress {
+    fn is_hidden(&self) -> bool {
+        // Not hidden: hidden progress makes Rustic skip the size scan during backup.
+        false
+    }
+    fn set_length(&self, len: u64) {
+        self.0.0.total.store(len, Ordering::Relaxed);
+    }
+    fn set_title(&self, title: &str) {
+        if let Ok(mut phase) = self.0.0.phase.lock() {
+            phase.clear();
+            phase.push_str(title);
+        }
+    }
+    fn inc(&self, inc: u64) {
+        self.0.0.done.fetch_add(inc, Ordering::Relaxed);
+    }
+    fn finish(&self) {}
+    fn error(&self, _item: Option<&str>, _during: &str, _message: &str) {
+        // Item paths are sensitive-ish; the count is what drives health (PLAN.md §8).
+        self.0.0.item_errors.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+// ---- Guarded backend --------------------------------------------------------------------
+
+/// Wraps the raw repository backend to (1) refuse writes and deletes after cancellation,
+/// so a cancelled backup can never commit its snapshot file, (2) count uploaded bytes and
+/// (3) inject write faults in tests.
+#[derive(Debug)]
+pub(crate) struct GuardedBackend {
+    pub inner: Arc<dyn WriteBackend>,
+    pub ctx: OpContext,
+    written: AtomicU64,
+}
+
+impl GuardedBackend {
+    pub fn new(inner: Arc<dyn WriteBackend>, ctx: OpContext) -> Self {
+        Self {
+            inner,
+            ctx,
+            written: AtomicU64::new(0),
+        }
+    }
+
+    /// Reads also stop after cancellation so restore/check/download end promptly.
+    fn check_read(&self) -> RusticResult<()> {
+        if self.ctx.cancel.is_cancelled() {
+            return Err(RusticError::new(
+                rustic_core::ErrorKind::Backend,
+                "operation cancelled; refusing repository read",
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_write(&self, len: u64) -> RusticResult<()> {
+        if self.ctx.cancel.is_cancelled() {
+            return Err(RusticError::new(
+                rustic_core::ErrorKind::Backend,
+                "operation cancelled; refusing repository write",
+            ));
+        }
+        let total = self.written.fetch_add(len, Ordering::SeqCst) + len;
+        if let Some(limit) = self.ctx.fail_writes_after_bytes
+            && total > limit
+        {
+            return Err(RusticError::new(
+                rustic_core::ErrorKind::Backend,
+                "injected write failure (test)",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl ReadBackend for GuardedBackend {
+    fn location(&self) -> String {
+        self.inner.location()
+    }
+    fn list_with_size(&self, tpe: FileType) -> RusticResult<Vec<(Id, u32)>> {
+        self.inner.list_with_size(tpe)
+    }
+    fn read_full(&self, tpe: FileType, id: &Id) -> RusticResult<Bytes> {
+        self.check_read()?;
+        self.inner.read_full(tpe, id)
+    }
+    fn read_partial(
+        &self,
+        tpe: FileType,
+        id: &Id,
+        cacheable: bool,
+        offset: u32,
+        length: u32,
+    ) -> RusticResult<Bytes> {
+        self.check_read()?;
+        self.inner.read_partial(tpe, id, cacheable, offset, length)
+    }
+    fn warmup_path(&self, tpe: FileType, id: &Id) -> String {
+        self.inner.warmup_path(tpe, id)
+    }
+    fn needs_warm_up(&self) -> bool {
+        self.inner.needs_warm_up()
+    }
+    fn warm_up(&self, tpe: FileType, id: &Id) -> RusticResult<()> {
+        self.inner.warm_up(tpe, id)
+    }
+}
+
+impl WriteBackend for GuardedBackend {
+    fn create(&self) -> RusticResult<()> {
+        self.check_write(0)?;
+        self.inner.create()
+    }
+    fn write_bytes(
+        &self,
+        tpe: FileType,
+        id: &Id,
+        cacheable: bool,
+        content: BytesList,
+    ) -> RusticResult<()> {
+        let len = content.size() as u64;
+        self.check_write(len)?;
+        self.inner.write_bytes(tpe, id, cacheable, content)?;
+        self.ctx.progress.add_uploaded(len);
+        Ok(())
+    }
+    fn remove(&self, tpe: FileType, id: &Id, cacheable: bool) -> RusticResult<()> {
+        self.check_write(0)?;
+        self.inner.remove(tpe, id, cacheable)
+    }
+}
+
+// ---- Cancellable source -----------------------------------------------------------------
+
+/// Wraps a [`ReadSource`] so a cancelled backup stops walking and reading promptly.
+///
+/// Rustic's archiver treats source errors as per-item errors (counted, not fatal) and
+/// still commits a snapshot when the iterator ends. Ending iteration early is therefore
+/// only safe together with [`GuardedBackend`], which makes the final snapshot write fail.
+pub(crate) struct CancellableSource<S> {
+    pub inner: S,
+    pub cancel: CancelToken,
+}
+
+pub(crate) struct CancellableIter<I> {
+    inner: I,
+    cancel: CancelToken,
+}
+
+impl<I, O> Iterator for CancellableIter<I>
+where
+    I: Iterator<Item = RusticResult<ReadSourceEntry<O>>>,
+{
+    type Item = RusticResult<ReadSourceEntry<CancellableOpen<O>>>;
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.cancel.is_cancelled() {
+            return None;
+        }
+        self.inner.next().map(|r| {
+            r.map(|e| ReadSourceEntry {
+                path: e.path,
+                node: e.node,
+                open: e.open.map(|o| CancellableOpen {
+                    inner: o,
+                    cancel: self.cancel.clone(),
+                }),
+            })
+        })
+    }
+}
+
+pub(crate) struct CancellableOpen<O> {
+    inner: O,
+    cancel: CancelToken,
+}
+
+impl<O: ReadSourceOpen> ReadSourceOpen for CancellableOpen<O> {
+    type Reader = CancellableReader<O::Reader>;
+    fn open(self) -> RusticResult<Self::Reader> {
+        Ok(CancellableReader {
+            inner: self.inner.open()?,
+            cancel: self.cancel,
+        })
+    }
+}
+
+pub(crate) struct CancellableReader<R> {
+    inner: R,
+    cancel: CancelToken,
+}
+
+impl<R: Read> Read for CancellableReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.cancel.is_cancelled() {
+            // Not `Interrupted`: std read loops retry that kind forever.
+            return Err(std::io::Error::other("operation cancelled"));
+        }
+        self.inner.read(buf)
+    }
+}
+
+impl<S> ReadSource for CancellableSource<S>
+where
+    S: ReadSource,
+    S::Open: Send,
+{
+    type Open = CancellableOpen<S::Open>;
+    type Iter = CancellableIter<S::Iter>;
+
+    fn size(&self) -> RusticResult<Option<u64>> {
+        self.inner.size()
+    }
+    fn entries(&self) -> Self::Iter {
+        CancellableIter {
+            inner: self.inner.entries(),
+            cancel: self.cancel.clone(),
+        }
+    }
+}
