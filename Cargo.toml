@@ -19,6 +19,8 @@ anyhow = "1"
 sha2 = "0.10"
 hex = "0.4"
 jiff = { version = "0.2", features = ["serde", "tzdb-bundle-always"] }
+# jiff 1.x only for cron evaluation (croner 5 implements its trait for jiff 1).
+jiff1 = { package = "jiff", version = "1.1", features = ["tzdb-bundle-always"] }
 axum = { version = "0.8", default-features = false, features = ["macros", "http1", "json", "query", "tokio", "tracing", "matched-path", "original-uri"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "signal", "net", "fs", "sync", "time"] }
 sqlx = { version = "0.8.6", default-features = false, features = ["sqlite", "runtime-tokio", "migrate", "macros"] }
@@ -34,6 +36,8 @@ base64 = "0.23.1"
 croner = { version = "5.0.1", default-features = false, features = ["std", "jiff"] }
 tracing = "0.1.44"
 uuid = { version = "1.29.3", features = ["v4", "serde"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
+tokio-stream = { version = "0.1.19", features = ["sync"] }
 
 [dev-dependencies]
 tempfile = "3"
