@@ -14,10 +14,14 @@ This page describes what exists in the code today.
 | `src/domain.rs` | Sources, repositories, destinations, retention; validation rules. Also the TOML/API schema. |
 | `src/config.rs` | Config file, settings precedence, atomic writes, `ConfigService` (single writer, revisions, reload). |
 | `src/secret.rs` | Resolves secret references (file/env) and builds engine `RepoSpec`s. |
-| `src/store.rs` | SQLite state (SQLx) and migrations in `migrations/`. |
+| `src/store/` | SQLite state (SQLx) and migrations in `migrations/`; `runs.rs`: queue, history, evidence. |
+| `src/ops.rs` | Runs and operations: kinds, states, run aggregation, failure categories. |
+| `src/scheduler/` | Cron ticks, admission under limits, worker threads, retries, cancel, recovery, shutdown. `exec.rs` is its only engine caller. |
+| `src/events.rs` | In-process broadcast bus behind `GET /api/v1/events` (SSE). |
+| `src/metrics.rs` | `/metrics` exposition and in-memory counters. |
 | `src/auth.rs` | Basic auth, failed-login limiter, CSRF checks. |
 | `src/api/` | `/api/v1` handlers, problem details, OpenAPI (`openapi/v1.yaml`). |
-| `src/health.rs` | `/health/live`, `/health/ready`. |
+| `src/health.rs` | Probes and detailed health computed from cached evidence. |
 | `src/server.rs` | State assembly, instance lock, middleware, serve/shutdown/SIGHUP. |
 | `src/cli.rs`, `src/main.rs` | Command line (binary only). |
 | `src/engine_tools.rs` | Hidden `engine` subcommand: M0 spike tools for smoke/compat tests. |
@@ -34,6 +38,26 @@ request → access log → security headers → body limit (256 KiB) → auth �
   afterwards (a failed audit write is logged, not returned: the change already happened).
 - Engine calls from handlers (repository test) run on dedicated threads bounded by a
   semaphore whose permit moves into the thread.
+
+## Scheduler
+
+```
+cron tick / POST runs ─► runs + operations (SQLite, queued)
+                              │  admission pass (FIFO; limits; exclusive init/check;
+                              ▼  one run per source)
+                     claim (BEGIN IMMEDIATE) ─► dedicated thread ─► Executor ─► engine
+                              │                        │ progress polled 1 s, persisted 5 s
+                              ▼                        ▼
+                     outcome: succeeded / retry_wait / failed / cancelled ─► run state,
+                     events, counters, repository evidence; slot freed after thread returns
+```
+
+- The database is the queue; the in-memory table only lists live worker threads.
+- Startup: `running` rows become `interrupted`, then a thread looks for committed
+  snapshots by run tag (reconciliation). Shutdown: stop admission, cancel workers, wait
+  30 s, requeue cancelled ones.
+- Health and metrics read cached evidence only (operation outcomes, connectivity results);
+  they never open a repository.
 
 ## Engine contract
 

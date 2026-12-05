@@ -1,6 +1,7 @@
 # Configuration and running the service
 
-Decisions behind this page: [ADR 0005](adr/0005-configuration-and-api-foundation.md).
+Decisions behind this page: [ADR 0005](adr/0005-configuration-and-api-foundation.md),
+[ADR 0006](adr/0006-scheduling-queue-and-health.md).
 
 ## Starting
 
@@ -32,11 +33,14 @@ Other commands:
 backup-manager config validate      # check the file and settings, list every problem
 backup-manager config reload        # ask the running service to re-read the file (or SIGHUP)
 backup-manager health               # exit 0 when ready; suitable for Docker HEALTHCHECK
+backup-manager backup <source> [-r <repository>]... [--wait]   # back up now
 backup-manager version
 ```
 
-`health` and `config reload` talk to the service over HTTP (`--url` or the listen address)
-using the admin password file.
+`health`, `config reload` and `backup` talk to the service over HTTP (`--url` or the listen
+address) using the admin password file. `backup` takes ids or names; `-r` limits the run to
+some destinations (to retry only failed ones). With `--wait` it follows the run and exits 0
+when every destination succeeded, 2 when only some did, 1 otherwise.
 
 ## The configuration file
 
@@ -57,13 +61,56 @@ Rules enforced by `config validate`, reload and every API write:
 - Five-field cron (`min hour dom month dow`); IANA time zones; durations like `30h`, `7d`.
 - Every destination's retention keeps at least one snapshot.
 - `keep_delete` ≥ 23h (default 48h); `maintenance_overlap` must stay `false`.
-- Scheduler limits ≥ 1 (zero is not "unlimited").
+- Scheduler limits ≥ 1 (zero is not "unlimited"); `retry_attempts` 1–10.
+
+## Backups and scheduling
+
+A source with a `cron` is backed up to each enabled destination at those times, in its
+`timezone` (DST: a time skipped by the clock change runs right after it, a repeated time
+runs once). Every run backs up to each destination independently; one failing destination
+does not stop the others. Runs and their per-destination results are kept in the state
+database (`/api/v1/sources/{id}/runs`, `/api/v1/operations`).
+
+- **Limits** (`[scheduler]`): total operations, parallel destinations per source, parallel
+  backups per repository. One run per source at a time; extra requests and missed cron
+  times are merged into the next run instead of piling up.
+- **Retries**: storage/network errors are retried (`retry_attempts`, `retry_delay`); wrong
+  passwords, missing repositories and configuration problems are not.
+- **New repositories** must be created explicitly: `POST /api/v1/repositories/{id}/init`.
+  Nothing ever re-initializes an existing repository.
+- **Checks**: `POST /api/v1/repositories/{id}/checks` (`{"read_data": true}` for a full
+  data check) runs alone on its repository; other repositories keep working.
+- **Stopping** the service cancels running backups; they commit nothing, keep what they
+  uploaded, and run again after the restart. Allow ~30 s for shutdown (e.g. compose
+  `stop_grace_period: 40s`).
+- A repository whose identity changed, or that another configured repository also points
+  at (for example through a symlink), is refused until the configuration is fixed.
+
+## Health and metrics
+
+| Endpoint | Meaning |
+|---|---|
+| `/health/live` | process is up |
+| `/health/ready` | config loaded, database answers, scheduler running |
+| `/api/v1/health` | protection of everything; 200 only when fully healthy |
+| `/api/v1/sources/{id}/health` | one source and its destinations |
+| `/api/v1/sources/{id}/destinations/{repoId}/health` | one destination |
+| `/api/v1/repositories/{id}/health` | connectivity and integrity-check evidence |
+| `/metrics` | Prometheus text format, prefix `backup_manager_` |
+
+Statuses: `healthy`, `degraded` (partly protected, latest attempt failed, or incomplete
+snapshot), `unprotected` (no current backup), `unavailable` (repository unreachable),
+`unknown` (no evidence yet), `disabled`. Set `max_backup_age` on sources (or destinations)
+so that old backups count as stale. Detailed health answers 503 unless healthy or
+disabled; read `status` and `reasons`. All of these require authentication.
+Example scrape config and alert rules: [`examples/prometheus.yml`](../examples/prometheus.yml),
+[`examples/alerts.yml`](../examples/alerts.yml).
 
 ## State directory
 
 | File | Purpose |
 |---|---|
-| `state.db` | SQLite: config revisions, audit events, observed repository identities |
+| `state.db` | SQLite: runs and operations (queue and history), schedule state, config revisions, audit events, repository identities |
 | `instance.lock` | prevents two services from sharing the directory |
 | `config.last-good.toml` | copy of the last activated configuration |
 | `config.toml` | default configuration location |
@@ -82,5 +129,7 @@ curl -u admin:"$PW" -H 'X-Requested-By: cli' -H 'Content-Type: application/json'
   http://127.0.0.1:8080/api/v1/repositories
 ```
 
-Probes: `/health/live` (process up) and `/health/ready` (config loaded, database answers).
-Both require authentication unless `--public-liveness` is set (liveness only).
+Probes require authentication unless `--public-liveness` is set (liveness only).
+
+Live updates: `GET /api/v1/events` is a server-sent event stream (`operation`, `run`,
+`progress`, `resync`). It is best effort; after `resync` refetch the resources.
