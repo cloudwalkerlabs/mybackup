@@ -45,6 +45,18 @@ region = "eu-central-1"
 access_key_id = "AKIAEXAMPLE"
 secret_access_key = { env = "OFFSITE_S3_SECRET_ACCESS_KEY" }
 
+[[repositories]]
+id = "44444444-4444-4444-8444-444444444444"
+name = "Backup server"
+backend = "rest"                  # Restic REST server protocol (rest-server)
+location = "https://backup.example.com:8000/apps"   # no "rest:" prefix, no credentials
+password = { file = "/run/secrets/rest_repo_password" }
+shared = true                     # e.g. an --append-only server: no prune from here
+
+[repositories.rest]               # omit for a server without authentication
+username = "apps"
+password = { file = "/run/secrets/rest_http_password" }   # HTTP password, not the repository's
+
 [[sources]]
 id = "33333333-3333-4333-8333-333333333333"
 name = "Application data"

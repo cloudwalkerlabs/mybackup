@@ -79,6 +79,19 @@ pub enum BackendKind {
     Local,
     /// S3-compatible object storage (`location` is `s3://<bucket>[/<prefix>]`).
     S3,
+    /// Restic REST server protocol, e.g. `rest-server` (`location` is
+    /// `http(s)://<host>[:<port>][/<path>]`, without credentials).
+    Rest,
+}
+
+/// HTTP basic authentication for a REST server. Omit `rest` for a server running without
+/// authentication.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RestOptions {
+    pub username: String,
+    /// HTTP password reference (not the repository password).
+    pub password: SecretRef,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -106,6 +119,9 @@ pub struct Repository {
     /// Required for `s3`, forbidden for `local`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub s3: Option<S3Options>,
+    /// HTTP authentication for backend `rest`; forbidden for other backends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rest: Option<RestOptions>,
     /// Repository password reference.
     pub password: SecretRef,
     /// Five-field cron expression for scheduled maintenance: apply every destination's
@@ -264,8 +280,24 @@ pub fn validate(
             }
             Err(msg) => issues.push(format!("{at}.location"), msg),
         }
+        match (r.backend, &r.rest) {
+            (BackendKind::Rest, Some(rest)) => {
+                if rest.username.is_empty() {
+                    issues.push(format!("{at}.rest.username"), "must not be empty");
+                } else if rest.username.contains(':') || rest.username.chars().any(char::is_control)
+                {
+                    issues.push(
+                        format!("{at}.rest.username"),
+                        "must not contain \":\" or control characters",
+                    );
+                }
+                check_secret_ref(&rest.password, &format!("{at}.rest.password"), issues);
+            }
+            (_, Some(_)) => issues.push(format!("{at}.rest"), "only allowed for backend \"rest\""),
+            (_, None) => {}
+        }
         match (r.backend, &r.s3) {
-            (BackendKind::Local, Some(_)) => {
+            (BackendKind::Local | BackendKind::Rest, Some(_)) => {
                 issues.push(format!("{at}.s3"), "only allowed for backend \"s3\"")
             }
             (BackendKind::S3, None) => {
@@ -284,7 +316,7 @@ pub fn validate(
                     issues,
                 );
             }
-            (BackendKind::Local, None) => {}
+            (BackendKind::Local | BackendKind::Rest, None) => {}
         }
         check_secret_ref(&r.password, &format!("{at}.password"), issues);
         for (field, cron) in [
@@ -526,7 +558,37 @@ pub fn location_key(r: &Repository) -> Result<String, String> {
                     .unwrap_or_default();
             Ok(format!("s3:{endpoint}/{bucket}/{prefix}"))
         }
+        BackendKind::Rest => Ok(format!("rest:{}", parse_rest_location(&r.location)?)),
     }
+}
+
+/// Validates a REST server URL and returns it normalized: lowercase scheme and host, no
+/// default port, no trailing `/`. Credentials belong in [`RestOptions`], not the URL.
+pub fn parse_rest_location(location: &str) -> Result<String, String> {
+    const SHAPE: &str = "must look like http(s)://<host>[:<port>][/<path>]";
+    let u = url::Url::parse(location).map_err(|_| SHAPE)?;
+    if !matches!(u.scheme(), "http" | "https") || u.host().is_none() {
+        return Err(SHAPE.into());
+    }
+    if !u.username().is_empty() || u.password().is_some() {
+        return Err(
+            "must not contain credentials: set the server username and password separately".into(),
+        );
+    }
+    if u.query().is_some() || u.fragment().is_some() {
+        return Err("must not contain a query or fragment".into());
+    }
+    let path = u.path().trim_end_matches('/');
+    // `Url` already resolves `.`/`..` segments; an encoded `/` would make two spellings
+    // of one location.
+    if path.contains("//") || path.to_ascii_lowercase().contains("%2f") {
+        return Err("path must not contain empty segments or encoded \"/\"".into());
+    }
+    let host = u.host_str().unwrap_or_default();
+    Ok(match u.port() {
+        Some(p) => format!("{}://{host}:{p}{path}", u.scheme()),
+        None => format!("{}://{host}{path}", u.scheme()),
+    })
 }
 
 /// Splits `s3://bucket/prefix` into bucket and normalized prefix (no leading/trailing `/`).
@@ -560,6 +622,7 @@ mod tests {
             backend: BackendKind::Local,
             location: location.into(),
             s3: None,
+            rest: None,
             password: SecretRef::file("/run/secrets/pw"),
             maintenance_cron: None,
             check_cron: None,
@@ -753,6 +816,55 @@ mod tests {
         assert!(parse_s3_location("s3://Bad_Bucket").is_err());
         assert!(parse_s3_location("s3://bucket/a/../b").is_err());
         assert_eq!(issues(&[r], &[]), vec![]);
+    }
+
+    #[test]
+    fn rest_locations_normalize_and_validate() {
+        let mut r = repo("Rest", "HTTPS://Backup.Example:443/a/b/");
+        r.backend = BackendKind::Rest;
+        assert_eq!(location_key(&r).unwrap(), "rest:https://backup.example/a/b");
+        assert_eq!(
+            parse_rest_location("http://h:8000").unwrap(),
+            "http://h:8000"
+        );
+        for bad in [
+            "rest:http://h/",
+            "ftp://h/",
+            "http://u:p@h/",
+            "http://h/?x=1",
+            "http://h/a//b",
+            "http://h/a%2Fb",
+            "/srv/repo",
+        ] {
+            assert!(parse_rest_location(bad).is_err(), "{bad}");
+        }
+        assert_eq!(issues(std::slice::from_ref(&r), &[]), vec![]);
+
+        r.rest = Some(RestOptions {
+            username: "a:b".into(),
+            password: SecretRef::default(),
+        });
+        r.s3 = Some(S3Options {
+            endpoint: "https://s3".into(),
+            region: "us-east-1".into(),
+            access_key_id: "AK".into(),
+            secret_access_key: SecretRef {
+                file: None,
+                env: Some("X".into()),
+            },
+        });
+        assert_eq!(
+            fields(&issues(std::slice::from_ref(&r), &[])),
+            [
+                "repositories[0].rest.username",
+                "repositories[0].rest.password",
+                "repositories[0].s3"
+            ]
+        );
+        r.backend = BackendKind::Local;
+        r.location = "/srv/repo".into();
+        r.s3 = None;
+        assert_eq!(fields(&issues(&[r], &[])), ["repositories[0].rest"]);
     }
 
     #[test]
