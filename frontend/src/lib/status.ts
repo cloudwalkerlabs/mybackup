@@ -12,11 +12,21 @@ export const BACKEND_LABEL: Record<Schemas['BackendKind'], { short: string; long
 
 /** Never green for anything short of fully healthy (PLAN.md §10). */
 export const STATUS: Record<Status, { label: string; tone: Tone }> = {
-  healthy: { label: 'Protected', tone: 'ok' },
-  degraded: { label: 'Partially protected', tone: 'warn' },
-  unprotected: { label: 'Unprotected', tone: 'bad' },
+  healthy: { label: 'Backed up', tone: 'ok' },
+  degraded: { label: 'Partly backed up', tone: 'warn' },
+  unprotected: { label: 'Not backed up', tone: 'bad' },
   unavailable: { label: 'Unavailable', tone: 'bad' },
   unknown: { label: 'No data yet', tone: 'muted' },
+  disabled: { label: 'Disabled', tone: 'muted' },
+};
+
+/** One copy of a source (a destination); "partly" makes no sense for a single copy. */
+export const COPY_STATUS: Record<Status, { label: string; tone: Tone }> = {
+  healthy: { label: 'Up to date', tone: 'ok' },
+  degraded: { label: 'Needs attention', tone: 'warn' },
+  unprotected: { label: 'Not backed up', tone: 'bad' },
+  unavailable: { label: 'Unreachable', tone: 'bad' },
+  unknown: { label: 'No backups yet', tone: 'muted' },
   disabled: { label: 'Disabled', tone: 'muted' },
 };
 
@@ -24,7 +34,7 @@ export const STATUS: Record<Status, { label: string; tone: Tone }> = {
 export const REPO_STATUS: Record<Status, { label: string; tone: Tone }> = {
   healthy: { label: 'Healthy', tone: 'ok' },
   degraded: { label: 'Needs attention', tone: 'warn' },
-  unprotected: { label: 'Unprotected', tone: 'bad' },
+  unprotected: { label: 'Not backed up', tone: 'bad' },
   unavailable: { label: 'Unreachable', tone: 'bad' },
   unknown: { label: 'Not checked yet', tone: 'muted' },
   disabled: { label: 'Disabled', tone: 'muted' },

@@ -1,23 +1,23 @@
 // End-to-end: every user requirement through the UI against the real API (PLAN.md §14 M5).
 import fs from 'node:fs';
 import path from 'node:path';
-import { data, dir, expect, expectAccessible, test } from './fixtures';
+import { data, dir, expect, expectAccessible, openSettings, test } from './fixtures';
 
 test.describe.configure({ mode: 'serial' });
 
 test('empty state explains what to do and is accessible', async ({ page }) => {
   await page.goto('/');
-  await expect(page.getByRole('heading', { name: 'Nothing is protected yet' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Nothing is backed up yet' })).toBeVisible();
   await expectAccessible(page);
   await page.getByRole('link', { name: 'Repositories' }).click();
   await expect(page.getByRole('heading', { name: 'No repositories yet' })).toBeVisible();
 });
 
-test('wizard: protect a folder with a new repository and run the first backup', async ({
+test('wizard: back up a folder with a new repository and run the first backup', async ({
   page,
 }) => {
   await page.goto('/');
-  await page.getByRole('link', { name: 'Protect a folder' }).first().click();
+  await page.getByRole('link', { name: 'Back up a folder' }).first().click();
 
   // Step 1: validation happens before moving on.
   await page.getByRole('button', { name: 'Next' }).click();
@@ -50,14 +50,14 @@ test('wizard: protect a folder with a new repository and run the first backup', 
 
   // Step 4: review and save.
   await expect(page.getByText('Keep 10 daily, 4 weekly, 6 monthly')).toBeVisible();
-  await page.getByRole('button', { name: 'Save and protect' }).click();
+  await page.getByRole('button', { name: 'Save and back up' }).click();
 
   await expect(page.getByRole('heading', { level: 1, name: 'Documents' })).toBeVisible();
-  // The repository is created, then the backup runs: the source becomes protected.
-  await expect(page.locator('.page-head').getByText('Protected', { exact: true })).toBeVisible({
+  // The repository is created, then the backup runs: the source becomes backed up.
+  await expect(page.locator('.page-head').getByText('Backed up', { exact: true })).toBeVisible({
     timeout: 45_000,
   });
-  await expect(page.getByRole('table').first()).toContainText('Local disk');
+  await expect(page.getByRole('list', { name: 'Copies' })).toContainText('Local disk');
 
   // The password value is stored by the server, not in the config file.
   const config = fs.readFileSync(path.join(dir, 'state/config.toml'), 'utf8');
@@ -66,7 +66,7 @@ test('wizard: protect a folder with a new repository and run the first backup', 
   await expectAccessible(page);
 });
 
-test('partial protection is explicit, and only the failed copy is retried', async ({ page }) => {
+test('partial backup is explicit, and only the failed copy is retried', async ({ page }) => {
   // A second repository whose storage has not been set up: backups to it fail.
   await page.goto('/repositories/new');
   await page.getByLabel('Name', { exact: true }).fill('Offsite');
@@ -77,7 +77,7 @@ test('partial protection is explicit, and only the failed copy is retried', asyn
   await expect(page.getByRole('heading', { level: 1, name: 'Offsite' })).toBeVisible();
 
   await page.goto('/');
-  await page.getByRole('link', { name: 'Settings of Documents' }).click();
+  await openSettings(page, 'Documents');
   await page.getByRole('button', { name: 'Add destination' }).click();
   const dialog = page.getByRole('dialog', { name: 'Add destination' });
   await dialog.getByLabel('Repository').selectOption({ label: 'Offsite' });
@@ -85,15 +85,16 @@ test('partial protection is explicit, and only the failed copy is retried', asyn
   await expect(dialog).toBeHidden();
 
   await page.getByRole('button', { name: 'Back up now' }).click();
-  await expect(page.locator('.page-head').getByText('Partially protected')).toBeVisible({
+  await expect(page.locator('.page-head').getByText('Partly backed up')).toBeVisible({
     timeout: 45_000,
   });
+  await page.getByRole('link', { name: 'Overview' }).click();
   await expect(page.getByText('has not been set up yet').first()).toBeVisible();
 
   await page.goto('/');
   const card = page.getByRole('article', { name: 'Documents' });
-  await expect(card.getByText('1 of 2 copies is current.')).toBeVisible();
-  await expect(card.getByText('Partially protected')).toBeVisible();
+  await expect(card.getByText('1 of 2 copies needs attention')).toBeVisible();
+  await expect(card.getByText('Partly backed up')).toBeVisible();
   await expectAccessible(page);
 
   // Fix it: set up the repository, then retry only the failed copy.
@@ -109,14 +110,15 @@ test('partial protection is explicit, and only the failed copy is retried', asyn
   ).toBeVisible({ timeout: 30_000 });
 
   await page.goto('/');
-  await page.getByRole('link', { name: 'Settings of Documents' }).click();
+  await page.getByRole('link', { name: 'Documents', exact: true }).click();
+  await page.getByRole('link', { name: 'History' }).click();
   await page.getByRole('button', { name: 'Retry failed' }).first().click();
   await expect(page.getByText('Retrying 1 failed copy.')).toBeVisible();
-  await expect(page.locator('.page-head').getByText('Protected', { exact: true })).toBeVisible({
+  await expect(page.locator('.page-head').getByText('Backed up', { exact: true })).toBeVisible({
     timeout: 45_000,
   });
   // The retry run only touched the failed destination.
-  const latest = page.getByRole('table').nth(1).getByRole('row').nth(1);
+  const latest = page.getByRole('table').first().getByRole('row').nth(1);
   await expect(latest).toContainText('Offsite');
   await expect(latest).not.toContainText('Local disk');
 });
@@ -230,7 +232,7 @@ test('settings: server info, reload and audit trail', async ({ page }) => {
 
 test('edits are validated by the API and shown next to the field', async ({ page }) => {
   await page.goto('/');
-  await page.getByRole('link', { name: 'Settings of Documents' }).click();
+  await openSettings(page, 'Documents');
   await page.getByLabel('Time zone').fill('Mars/Olympus');
   await page.getByRole('button', { name: 'Save settings' }).click();
   await expect(page.getByText('unknown IANA time zone').first()).toBeVisible();

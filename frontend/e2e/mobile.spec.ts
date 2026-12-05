@@ -1,5 +1,5 @@
 // Small touch screens: everything reachable, nothing wider than the viewport.
-import { expect, expectAccessible, test } from './fixtures';
+import { expect, expectAccessible, openSettings, test } from './fixtures';
 
 const pages = ['/', '/activity', '/repositories', '/settings', '/sources/new'];
 
@@ -20,7 +20,7 @@ test('mobile: source card actions and copy table are usable', async ({ page }) =
   await page.goto('/');
   const card = page.getByRole('article', { name: 'Documents' });
   await expect(card.getByRole('button', { name: 'Back up Documents now' })).toBeVisible();
-  await card.getByRole('link', { name: 'Settings of Documents' }).tap();
+  await openSettings(page, 'Documents');
   // The copies table collapses into labelled rows.
   await expect(
     page.getByRole('table').first().getByRole('link', { name: 'Local disk' }),
