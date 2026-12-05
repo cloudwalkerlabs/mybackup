@@ -331,6 +331,7 @@ dependencies = [
  "tower-http 0.7.1",
  "tracing",
  "tracing-subscriber",
+ "url",
  "utoipa",
  "uuid",
 ]
@@ -3923,10 +3924,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5f42d9732b32e8b1fbb80423d906603772cf20cb1a93e989da3661e696f92f7c"
 dependencies = [
  "aho-corasick",
+ "backon",
  "bytes",
  "bytesize",
  "derive_setters",
  "displaydoc",
+ "futures-util",
  "hex",
  "jiff 0.2.46",
  "log",

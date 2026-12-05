@@ -636,7 +636,7 @@ export interface components {
         /** @enum {string} */
         AuthMode: "basic" | "insecure";
         /** @enum {string} */
-        BackendKind: "local" | "s3";
+        BackendKind: "local" | "s3" | "rest";
         CheckRequest: {
             /** @description Also read and verify all pack data (slow, downloads the whole repository). */
             read_data?: boolean;
@@ -649,6 +649,7 @@ export interface components {
         /** @description Whether each secret reference currently resolves. Values are never returned. */
         CredentialStatus: {
             password: components["schemas"]["SecretStatus"];
+            rest_password?: components["schemas"]["SecretStatus"] | null;
             s3_secret_access_key?: components["schemas"]["SecretStatus"] | null;
         };
         /** @description A source → repository mapping. */
@@ -865,11 +866,18 @@ export interface components {
             maintenance_cron?: string | null;
             name: string;
             password: components["schemas"]["SecretInput"];
+            rest?: components["schemas"]["NewRestOptions"] | null;
             s3?: components["schemas"]["NewS3Options"] | null;
             /** @description Other programs write to this repository: prune is refused. */
             shared?: boolean;
             /** @description IANA time zone for the schedules; defaults to `UTC`. */
             timezone?: string | null;
+        };
+        /** @description REST server authentication of a new repository; the password may be given as a value. */
+        NewRestOptions: {
+            /** @description HTTP password (not the repository password). */
+            password: components["schemas"]["SecretInput"];
+            username: string;
         };
         /** @description S3 options of a new repository; the secret key may be given as a value. */
         NewS3Options: {
@@ -1199,6 +1207,7 @@ export interface components {
             name: string;
             /** @description Repository password reference. */
             password: components["schemas"]["SecretRef"];
+            rest?: components["schemas"]["RestOptions"] | null;
             s3?: components["schemas"]["S3Options"] | null;
             /**
              * @description Other programs (Restic, Rustic, another instance) may write to this repository.
@@ -1248,6 +1257,14 @@ export interface components {
             maintenance_cron?: string | null;
             name?: string | null;
             password?: components["schemas"]["SecretInput"] | null;
+            /** @description Remove REST authentication (for a server running without it). */
+            remove_rest_auth?: boolean;
+            rest_password?: components["schemas"]["SecretInput"] | null;
+            /**
+             * @description REST server user. Adding authentication to a REST repository registered without it
+             *     needs both `rest_username` and `rest_password`.
+             */
+            rest_username?: string | null;
             s3_access_key_id?: string | null;
             s3_region?: string | null;
             s3_secret_access_key?: components["schemas"]["SecretInput"] | null;
@@ -1268,6 +1285,15 @@ export interface components {
             identity?: components["schemas"]["IdentityView"] | null;
             /** @description Sources with a destination in this repository. */
             used_by: string[];
+        };
+        /**
+         * @description HTTP basic authentication for a REST server. Omit `rest` for a server running without
+         *     authentication.
+         */
+        RestOptions: {
+            /** @description HTTP password reference (not the repository password). */
+            password: components["schemas"]["SecretRef"];
+            username: string;
         };
         /** @description Restore parameters, fixed when the restore is queued. */
         RestoreParams: {

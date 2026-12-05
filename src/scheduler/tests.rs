@@ -153,6 +153,7 @@ fn repo(name: &str) -> Repository {
         backend: BackendKind::Local,
         location: format!("/repos/{name}"),
         s3: None,
+        rest: None,
         password: SecretRef::file("/run/secrets/pw"),
         maintenance_cron: None,
         check_cron: None,

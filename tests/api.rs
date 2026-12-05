@@ -489,6 +489,166 @@ async fn readiness_and_repository_test() {
     assert_eq!(v["credentials"]["password"], "missing");
 }
 
+const REST_PW: &str = "rest-http-secret-51c2";
+
+fn managed_secrets(h: &Harness) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(h.path("state/secrets"))
+        .map(|d| {
+            d.map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+#[tokio::test]
+async fn rest_repository_credentials() {
+    let h = Harness::start().await;
+    let body = |rest: serde_json::Value| {
+        json!({
+            "name": "rest",
+            "backend": "rest",
+            "location": "https://Backup.Example:443/nas/",
+            "password": {"file": h.path("secrets/repo")},
+            "rest": rest,
+        })
+    };
+
+    // Shape errors point at fields; credentials in the URL are refused.
+    let mut bad = body(json!({"username": "a:b", "password": {"value": REST_PW}}));
+    bad["location"] = json!("https://u:p@backup.example/nas");
+    let (s, v) = h.post("/api/v1/repositories", bad).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+    assert_eq!(codes(&v).1, ["location", "rest.username"]);
+    assert!(
+        managed_secrets(&h).is_empty(),
+        "failed create leaves no secret"
+    );
+
+    // A secret given as a value is stored as a managed file and never returned.
+    let (s, v) = h
+        .post(
+            "/api/v1/repositories",
+            body(json!({"username": "alice", "password": {"value": REST_PW}})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    let path = format!("/api/v1/repositories/{id}");
+    assert_eq!(v["credentials"]["rest_password"], "ok");
+    assert_eq!(v["rest"]["username"], "alice");
+    assert!(!v.to_string().contains(REST_PW));
+    let toml = std::fs::read_to_string(h.path("config.toml")).unwrap();
+    assert!(!toml.contains(REST_PW));
+    let first = managed_secrets(&h);
+    assert_eq!(first.len(), 1);
+    assert!(first[0].starts_with(&format!("{id}.rest-password.")));
+
+    // The same server location under another spelling is a duplicate.
+    let mut dup = body(serde_json::Value::Null);
+    dup["name"] = json!("dup");
+    dup["location"] = json!("https://backup.example/nas");
+    let (s, v) = h.post("/api/v1/repositories", dup).await;
+    assert_eq!(
+        (s, codes(&v).1),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            vec!["location".to_string()]
+        ),
+        "{v}"
+    );
+
+    // Replacing the password removes the old managed file.
+    let (s, v) = h
+        .patch(&path, json!({"rest_password": {"value": "rotated-pw"}}))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let second = managed_secrets(&h);
+    assert_eq!(second.len(), 1);
+    assert_ne!(second, first);
+
+    // rest_* fields do not apply to other backends, and conflict with removal.
+    let local = h.create_repo("nas").await;
+    let (s, v) = h
+        .patch(
+            &format!("/api/v1/repositories/{local}"),
+            json!({"rest_username": "x"}),
+        )
+        .await;
+    assert_eq!(
+        (s, codes(&v).0.as_str()),
+        (StatusCode::CONFLICT, "not_rest")
+    );
+    let (s, _) = h
+        .patch(
+            &path,
+            json!({"rest_username": "bob", "remove_rest_auth": true}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Removing authentication drops the block and its managed secret.
+    let (s, v) = h.patch(&path, json!({"remove_rest_auth": true})).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(v.get("rest").is_none() && v["credentials"].get("rest_password").is_none());
+    assert!(managed_secrets(&h).is_empty());
+
+    // Adding it back needs both fields.
+    let (s, _) = h.patch(&path, json!({"rest_username": "alice"})).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    let (s, v) = h
+        .patch(
+            &path,
+            json!({"rest_username": "alice", "rest_password": {"env": "BM_NOT_SET_REST_PW"}}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["credentials"]["rest_password"], "missing");
+
+    // The connectivity test names the unavailable secret instead of trying the server.
+    let (_, v) = h.post(&format!("{path}/test"), json!({})).await;
+    assert_eq!(v["error"]["category"], "secret_unavailable", "{v}");
+}
+
+/// End to end through the API against `scripts/rest-test.sh`: register with credentials,
+/// initialize, back up, test.
+#[tokio::test]
+#[ignore = "needs a REST server (BM_TEST_REST_URL, scripts/rest-test.sh)"]
+async fn rest_repository_backup() {
+    let base = std::env::var("BM_TEST_REST_URL").expect("BM_TEST_REST_URL not set");
+    let h = Harness::start().await;
+    let data = h.path("data/docs");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("a.txt"), "hello over REST").unwrap();
+    let (s, v) = h
+        .post(
+            "/api/v1/repositories",
+            json!({
+                "name": "rest",
+                "backend": "rest",
+                "location": format!("{base}/api-{}", rand::random::<u64>()),
+                "password": {"file": h.path("secrets/repo")},
+                "rest": {
+                    "username": std::env::var("BM_TEST_REST_USER").unwrap(),
+                    "password": {"env": "BM_TEST_REST_PASSWORD"},
+                },
+            }),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    h.init_repository(&id).await;
+    let (_, run) = h.back_up("docs", &data, &[&id]).await;
+    assert_eq!(run["state"], "succeeded", "{run}");
+    let (_, v) = h
+        .post(&format!("/api/v1/repositories/{id}/test"), json!({}))
+        .await;
+    assert_eq!(v["ok"], true, "{v}");
+    let (_, v) = h.get(&format!("/api/v1/repositories/{id}/snapshots")).await;
+    assert_eq!(v["items"].as_array().map(Vec::len), Some(1), "{v}");
+}
+
 #[test]
 fn openapi_document_is_current() {
     let generated = backup_manager::api::openapi_yaml();

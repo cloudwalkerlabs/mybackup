@@ -10,7 +10,7 @@ use utoipa::ToSchema;
 
 use crate::domain::{self, BackendKind, Repository, SecretRef};
 pub use crate::engine::Secret;
-use crate::engine::{BackendSpec, RepoSpec};
+use crate::engine::{BackendSpec, RepoSpec, RestAuth};
 
 /// Secrets larger than this are rejected (a misconfigured path, not a password).
 const MAX_SECRET_BYTES: u64 = 64 * 1024;
@@ -97,6 +97,16 @@ pub fn repo_spec(
             }
         }
         (BackendKind::S3, None) => return Err(("s3", SecretStatus::Unset)),
+        (BackendKind::Rest, _) => BackendSpec::Rest {
+            url: r.location.clone(),
+            auth: match &r.rest {
+                Some(rest) => Some(RestAuth {
+                    username: rest.username.clone(),
+                    password: resolve(&rest.password).map_err(|s| ("rest.password", s))?,
+                }),
+                None => None,
+            },
+        },
     };
     Ok(RepoSpec {
         backend,

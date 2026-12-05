@@ -263,3 +263,28 @@ test('keyboard: skip link, navigation and dialogs work without a mouse', async (
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
 });
+
+test('a Restic REST server repository keeps its sign-in out of the URL', async ({ page }) => {
+  await page.goto('/repositories/new');
+  await page.getByLabel('Name', { exact: true }).fill('Backup server');
+  await page.getByLabel('Restic REST server').check();
+  const url = page.getByRole('textbox', { name: 'Server URL' });
+  await url.fill('https://alice:pw@backup.example:8000/nas');
+  await page.getByLabel('Use an existing Restic/Rustic repository').check();
+  await page.getByRole('textbox', { name: 'Username', exact: true }).fill('alice');
+  await page.getByLabel('Server password', { exact: true }).fill('rest-http-secret-e2e');
+  await page.getByLabel('Repository password', { exact: true }).fill('repo-secret-3');
+  await page.getByRole('button', { name: 'Add repository' }).click();
+  await expect(page.getByText('must not contain credentials').first()).toBeVisible();
+
+  await url.fill('https://backup.example:8000/nas');
+  await page.getByRole('button', { name: 'Add repository' }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Backup server' })).toBeVisible();
+  await expect(page.getByText('Restic REST server')).toBeVisible();
+  await expect(page.getByText('alice', { exact: true })).toBeVisible();
+
+  const config = fs.readFileSync(path.join(dir, 'state/config.toml'), 'utf8');
+  expect(config).not.toContain('rest-http-secret-e2e');
+  expect(config).toContain('backend = "rest"');
+  await expectAccessible(page);
+});

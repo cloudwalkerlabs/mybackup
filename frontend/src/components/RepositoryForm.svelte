@@ -16,12 +16,15 @@
 
   const uid = newKey().slice(0, 8);
   let name = $state('');
-  let backend = $state<'local' | 's3'>('local');
+  let backend = $state<Schemas['BackendKind']>('local');
   let location = $state('');
   let endpoint = $state('');
   let region = $state('');
   let accessKeyId = $state('');
   let s3Secret = $state<Schemas['SecretInput']>({ value: '' });
+  let restAuth = $state(true);
+  let restUsername = $state('');
+  let restPassword = $state<Schemas['SecretInput']>({ value: '' });
   let password = $state<Schemas['SecretInput']>({ value: '' });
   let setUp = $state<'new' | 'existing'>('new');
   let maintenanceCron = $state('0 3 * * 0');
@@ -32,6 +35,27 @@
   let busy = $state(false);
 
   const err = (f: string) => error?.field(f);
+
+  const LOCATION: Record<
+    Schemas['BackendKind'],
+    { label: string; placeholder: string; hint: string }
+  > = {
+    local: {
+      label: 'Directory',
+      placeholder: '/srv/backups/nas',
+      hint: 'Absolute path on the server.',
+    },
+    s3: {
+      label: 'Bucket and prefix',
+      placeholder: 's3://bucket/prefix',
+      hint: 'In the form s3://bucket or s3://bucket/prefix.',
+    },
+    rest: {
+      label: 'Server URL',
+      placeholder: 'https://backup.example.com:8000/nas',
+      hint: 'The repository URL on the REST server, without "rest:" and without credentials. Use https unless the network is trusted.',
+    },
+  };
 
   async function submit(e: SubmitEvent) {
     e.preventDefault();
@@ -55,6 +79,9 @@
           access_key_id: accessKeyId.trim(),
           secret_access_key: s3Secret,
         };
+      }
+      if (backend === 'rest' && restAuth) {
+        body.rest = { username: restUsername.trim(), password: restPassword };
       }
       const repo = await post<RepositoryView>('/repositories', body);
       if (setUp === 'new') {
@@ -87,21 +114,20 @@
       <label class="check"
         ><input type="radio" bind:group={backend} value="s3" /> S3-compatible object storage</label
       >
+      <label class="check"
+        ><input type="radio" bind:group={backend} value="rest" /> Restic REST server</label
+      >
     </div>
     <div class="field">
-      <label for="{uid}-loc">{backend === 'local' ? 'Directory' : 'Bucket and prefix'}</label>
+      <label for="{uid}-loc">{LOCATION[backend].label}</label>
       <input
         id="{uid}-loc"
         bind:value={location}
-        placeholder={backend === 'local' ? '/srv/backups/nas' : 's3://bucket/prefix'}
+        placeholder={LOCATION[backend].placeholder}
         aria-invalid={!!err('location')}
         aria-describedby="{uid}-loc-hint"
       />
-      <span class="hint" id="{uid}-loc-hint"
-        >{backend === 'local'
-          ? 'Absolute path on the server.'
-          : 'In the form s3://bucket or s3://bucket/prefix.'}</span
-      >
+      <span class="hint" id="{uid}-loc-hint">{LOCATION[backend].hint}</span>
       {#if err('location')}<span class="error">{err('location')}</span>{/if}
     </div>
     {#if backend === 's3'}
@@ -132,6 +158,30 @@
           err('s3.secret_access_key.file') ??
           err('s3.secret_access_key.env')}
       />
+    {/if}
+    {#if backend === 'rest'}
+      <label class="check"
+        ><input type="checkbox" bind:checked={restAuth} /> The server requires a username and password</label
+      >
+      {#if restAuth}
+        <div class="field">
+          <label for="{uid}-ruser">Username</label>
+          <input
+            id="{uid}-ruser"
+            bind:value={restUsername}
+            autocomplete="off"
+            aria-invalid={!!err('rest.username')}
+          />
+          {#if err('rest.username')}<span class="error">{err('rest.username')}</span>{/if}
+        </div>
+        <SecretField
+          id="{uid}-rpw"
+          label="Server password"
+          bind:value={restPassword}
+          error={err('rest.password') ?? err('rest.password.file') ?? err('rest.password.env')}
+          hint="Signs in to the REST server. This is not the repository password."
+        />
+      {/if}
     {/if}
   </fieldset>
 

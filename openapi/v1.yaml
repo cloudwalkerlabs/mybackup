@@ -1482,6 +1482,7 @@ components:
       enum:
       - local
       - s3
+      - rest
     CheckRequest:
       type: object
       properties:
@@ -1503,6 +1504,10 @@ components:
       properties:
         password:
           $ref: '#/components/schemas/SecretStatus'
+        rest_password:
+          oneOf:
+          - $ref: '#/components/schemas/SecretStatus'
+          - type: 'null'
         s3_secret_access_key:
           oneOf:
           - $ref: '#/components/schemas/SecretStatus'
@@ -2015,6 +2020,11 @@ components:
           type: string
         password:
           $ref: '#/components/schemas/SecretInput'
+        rest:
+          oneOf:
+          - $ref: '#/components/schemas/NewRestOptions'
+            description: HTTP basic authentication for backend `rest`; omit for a server without it.
+          - type: 'null'
         s3:
           oneOf:
           - $ref: '#/components/schemas/NewS3Options'
@@ -2027,6 +2037,19 @@ components:
           - string
           - 'null'
           description: IANA time zone for the schedules; defaults to `UTC`.
+      additionalProperties: false
+    NewRestOptions:
+      type: object
+      description: REST server authentication of a new repository; the password may be given as a value.
+      required:
+      - username
+      - password
+      properties:
+        password:
+          $ref: '#/components/schemas/SecretInput'
+          description: HTTP password (not the repository password).
+        username:
+          type: string
       additionalProperties: false
     NewS3Options:
       type: object
@@ -2744,6 +2767,11 @@ components:
         password:
           $ref: '#/components/schemas/SecretRef'
           description: Repository password reference.
+        rest:
+          oneOf:
+          - $ref: '#/components/schemas/RestOptions'
+            description: HTTP authentication for backend `rest`; forbidden for other backends.
+          - type: 'null'
         s3:
           oneOf:
           - $ref: '#/components/schemas/S3Options'
@@ -2874,6 +2902,20 @@ components:
           oneOf:
           - $ref: '#/components/schemas/SecretInput'
           - type: 'null'
+        remove_rest_auth:
+          type: boolean
+          description: Remove REST authentication (for a server running without it).
+        rest_password:
+          oneOf:
+          - $ref: '#/components/schemas/SecretInput'
+          - type: 'null'
+        rest_username:
+          type:
+          - string
+          - 'null'
+          description: |-
+            REST server user. Adding authentication to a REST repository registered without it
+            needs both `rest_username` and `rest_password`.
         s3_access_key_id:
           type:
           - string
@@ -2939,6 +2981,21 @@ components:
               type: string
               format: uuid
             description: Sources with a destination in this repository.
+    RestOptions:
+      type: object
+      description: |-
+        HTTP basic authentication for a REST server. Omit `rest` for a server running without
+        authentication.
+      required:
+      - username
+      - password
+      properties:
+        password:
+          $ref: '#/components/schemas/SecretRef'
+          description: HTTP password reference (not the repository password).
+        username:
+          type: string
+      additionalProperties: false
     RestoreParams:
       type: object
       description: Restore parameters, fixed when the restore is queued.

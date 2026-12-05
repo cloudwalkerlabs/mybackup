@@ -1,5 +1,6 @@
-//! M0 engine round-trip tests. Local backend always runs; S3 variants are `#[ignore]`
-//! and need `BM_TEST_S3_ENDPOINT` (see scripts/s3-test.sh).
+//! M0 engine round-trip tests. Local backend always runs. S3 variants are `#[ignore]` and
+//! need `BM_TEST_S3_ENDPOINT` (scripts/s3-test.sh); REST variants likewise need
+//! `BM_TEST_REST_URL` (scripts/rest-test.sh).
 
 mod common;
 
@@ -36,7 +37,7 @@ fn backup(
         .expect("backup")
 }
 
-/// Full scenario shared by local and S3 backends.
+/// Full scenario shared by local, S3 and REST backends.
 fn roundtrip(spec: &RepoSpec) {
     let src_dir = TempDir::new().unwrap();
     let src = canonical(src_dir.path());
@@ -216,6 +217,41 @@ fn s3_bad_credentials_are_reported() {
         !e.message.contains("wrong"),
         "secret leaked into error: {e}"
     );
+}
+
+#[test]
+#[ignore = "needs a REST server (BM_TEST_REST_URL, scripts/rest-test.sh)"]
+fn rest_roundtrip() {
+    let spec = rest_spec("roundtrip").expect("BM_TEST_REST_URL not set");
+    roundtrip(&spec);
+}
+
+#[test]
+#[ignore = "needs a REST server (BM_TEST_REST_URL, scripts/rest-test.sh)"]
+fn rest_bad_credentials_are_reported_without_leaking() {
+    let mut spec = rest_spec("badcreds").expect("BM_TEST_REST_URL not set");
+    let engine::BackendSpec::Rest { auth, .. } = &mut spec.backend else {
+        unreachable!()
+    };
+    *auth = Some(engine::RestAuth {
+        username: "bmtest".into(),
+        password: engine::Secret::new("wrong-Pa55"),
+    });
+    let e = engine::init(&spec, &ctx()).unwrap_err();
+    assert_eq!(e.category, ErrorCategory::Backend, "{e}");
+    assert!(e.message.contains("401"), "{e}");
+    assert!(!e.message.contains("wrong-Pa55"), "secret leaked: {e}");
+}
+
+#[test]
+fn engine_errors_never_carry_url_credentials() {
+    // Rustic attaches the raw (credentialed) REST URL to its URL errors; whatever the
+    // source, an engine error message is scrubbed on construction.
+    let e = engine::EngineError::new(
+        ErrorCategory::Backend,
+        "Joining URL `http://bmtest:p%40ss@h:8000/r/` failed",
+    );
+    assert_eq!(e.message, "Joining URL `http://***@h:8000/r/` failed");
 }
 
 #[test]

@@ -642,7 +642,7 @@ mod tests {
             file.validate(Some(Path::new("/var/lib/backup-manager"))),
             vec![]
         );
-        assert_eq!(file.repositories.len(), 2);
+        assert_eq!(file.repositories.len(), 3);
         assert_eq!(file.sources[0].destinations.len(), 2);
         let again = ConfigFile::parse(&file.to_toml(), Path::new("again")).unwrap();
         assert_eq!(again, file);
