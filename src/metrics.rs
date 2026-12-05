@@ -264,6 +264,40 @@ pub fn render(
             }
         }
     }
+    o.head(
+        "last_repository_maintenance_success_timestamp_seconds",
+        "gauge",
+        "Time of the latest successful forget or prune.",
+    );
+    for r in &h.repositories {
+        for (kind, at) in [
+            ("forget", &r.last_forget_success_at),
+            ("prune", &r.last_prune_success_at),
+        ] {
+            if let Some(v) = ts(at) {
+                o.sample(
+                    "last_repository_maintenance_success_timestamp_seconds",
+                    &[
+                        ("repository_id", &r.repository_id.to_string()),
+                        ("operation_type", kind),
+                    ],
+                    v,
+                );
+            }
+        }
+    }
+    o.head(
+        "repository_maintenance_blocked",
+        "gauge",
+        "1 if forget/prune are refused until an integrity check succeeds.",
+    );
+    for r in &h.repositories {
+        o.sample(
+            "repository_maintenance_blocked",
+            &[("repository_id", &r.repository_id.to_string())],
+            u8::from(r.maintenance_blocked),
+        );
+    }
     for (name, help, states) in [
         (
             "operations_running",

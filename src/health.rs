@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use crate::config::ConfigFile;
 use crate::domain::{self, Source};
-use crate::ops::OpState;
+use crate::ops::{OpKind, OpState};
 use crate::scheduler::cron::Schedule;
 use crate::server::AppState;
 use crate::store::{DestinationEvidence, RepositoryEvidence, StoreError};
@@ -206,6 +206,30 @@ pub struct RepositoryHealth {
     pub last_check_success_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_full_check_success_at: Option<String>,
+    /// Next scheduled check (UTC), if `check_cron` is set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_check_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_forget_success_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_prune_success_at: Option<String>,
+    /// Latest finished forget or prune.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_maintenance: Option<MaintenanceOutcome>,
+    /// Next scheduled maintenance (UTC), if `maintenance_cron` is set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_maintenance_at: Option<String>,
+    /// Forget and prune are refused until an integrity check succeeds.
+    pub maintenance_blocked: bool,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct MaintenanceOutcome {
+    pub kind: OpKind,
+    pub state: OpState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_category: Option<String>,
+    pub finished_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -395,6 +419,7 @@ pub fn source_health(
 pub fn repository_health(
     r: &domain::Repository,
     ev: Option<&RepositoryEvidence>,
+    now: Timestamp,
 ) -> RepositoryHealth {
     let empty = RepositoryEvidence::default();
     let ev = ev.unwrap_or(&empty);
@@ -436,9 +461,41 @@ pub fn repository_health(
         }
         Some(true) => Status::Healthy,
     };
+    let mut status = status;
+    if let Some(b) = &ev.maintenance_blocked {
+        reasons.push(reason("maintenance_blocked", b.message));
+        if status == Status::Healthy {
+            status = Status::Degraded;
+        }
+    }
+    let maintenance_failed = ev
+        .last_maintenance
+        .as_ref()
+        .filter(|(_, state, ..)| *state != OpState::Succeeded);
+    if let Some((kind, state, category, _)) = maintenance_failed {
+        // Old backups are still there; only maintenance needs attention (PLAN.md §11).
+        reasons.push(reason(
+            "maintenance_failed",
+            format!(
+                "the latest {} {} ({})",
+                kind.as_str(),
+                state.as_str(),
+                category.as_deref().unwrap_or("error")
+            ),
+        ));
+        if status == Status::Healthy {
+            status = Status::Degraded;
+        }
+    }
     if ev.last_check_at.is_none() {
         reasons.push(reason("never_checked", "no integrity check has run yet"));
     }
+    let next = |cron: &Option<String>| {
+        cron.as_deref()
+            .and_then(|c| Schedule::parse(c, &r.timezone).ok())
+            .and_then(|s| s.next_after(now))
+            .map(crate::store::ts)
+    };
     RepositoryHealth {
         repository_id: r.id,
         name: r.name.clone(),
@@ -453,6 +510,20 @@ pub fn repository_health(
         last_check_type: ev.last_check_depth.clone(),
         last_check_success_at: ev.last_check_success_at.clone(),
         last_full_check_success_at: ev.last_full_check_success_at.clone(),
+        next_check_at: next(&r.check_cron),
+        last_forget_success_at: ev.last_forget_success_at.clone(),
+        last_prune_success_at: ev.last_prune_success_at.clone(),
+        last_maintenance: ev
+            .last_maintenance
+            .as_ref()
+            .map(|(kind, state, category, at)| MaintenanceOutcome {
+                kind: *kind,
+                state: *state,
+                error_category: category.clone(),
+                finished_at: at.clone(),
+            }),
+        next_maintenance_at: next(&r.maintenance_cron),
+        maintenance_blocked: ev.maintenance_blocked.is_some(),
     }
 }
 
@@ -472,7 +543,7 @@ pub async fn compute(st: &AppState) -> Result<Health, StoreError> {
     let repositories: Vec<RepositoryHealth> = file
         .repositories
         .iter()
-        .map(|r| repository_health(r, repo.get(&r.id)))
+        .map(|r| repository_health(r, repo.get(&r.id), now))
         .collect();
 
     let active: Vec<&SourceHealth> = sources
@@ -572,6 +643,9 @@ mod tests {
             check_cron: None,
             keep_delete: "48h".into(),
             maintenance_overlap: false,
+            check_read_data: false,
+            timezone: "UTC".into(),
+            shared: false,
         };
         let (a, b) = (repo("a"), repo("b"));
         let dest = |r: &Repository| Destination {
@@ -682,20 +756,46 @@ mod tests {
     fn repository_status_from_evidence() {
         let (file, ..) = setup();
         let r = &file.repositories[0];
-        assert_eq!(repository_health(r, None).status, Status::Unknown);
+        let now = Timestamp::now();
+        assert_eq!(repository_health(r, None, now).status, Status::Unknown);
         let mut ev = RepositoryEvidence {
             last_ok_at: Some("2026-01-01T10:00:00Z".into()),
             ..Default::default()
         };
-        let h = repository_health(r, Some(&ev));
+        let h = repository_health(r, Some(&ev), now);
         assert_eq!(h.status, Status::Healthy);
         assert_eq!(h.reasons[0].code, "never_checked");
         ev.last_error_at = Some("2026-01-01T11:00:00Z".into());
         ev.last_error_category = Some("credentials".into());
-        assert_eq!(repository_health(r, Some(&ev)).status, Status::Unavailable);
+        assert_eq!(
+            repository_health(r, Some(&ev), now).status,
+            Status::Unavailable
+        );
         ev.last_ok_at = Some("2026-01-01T12:00:00Z".into());
         ev.last_check_at = Some("2026-01-01T12:00:00Z".into());
         ev.last_check_ok = Some(false);
-        assert_eq!(repository_health(r, Some(&ev)).status, Status::Degraded);
+        assert_eq!(
+            repository_health(r, Some(&ev), now).status,
+            Status::Degraded
+        );
+
+        // A failed prune or a block degrades a reachable, checked repository.
+        ev.last_check_ok = Some(true);
+        assert_eq!(repository_health(r, Some(&ev), now).status, Status::Healthy);
+        ev.last_maintenance = Some((
+            OpKind::Prune,
+            OpState::Interrupted,
+            Some("interrupted".into()),
+            "2026-01-01T13:00:00Z".into(),
+        ));
+        ev.maintenance_blocked = Some(crate::store::MaintenanceBlock {
+            code: "prune_unfinished",
+            message: "x",
+        });
+        let h = repository_health(r, Some(&ev), now);
+        assert_eq!(h.status, Status::Degraded);
+        assert!(h.maintenance_blocked);
+        let codes: Vec<_> = h.reasons.iter().map(|r| r.code).collect();
+        assert_eq!(codes, ["maintenance_blocked", "maintenance_failed"]);
     }
 }

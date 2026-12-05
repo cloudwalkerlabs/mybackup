@@ -2,6 +2,7 @@
 
 pub mod error;
 mod health;
+mod maintenance;
 mod repositories;
 mod runs;
 mod snapshots;
@@ -58,6 +59,11 @@ pub fn router() -> Router<AppState> {
         .route("/repositories/{id}/test", post(repositories::test))
         .route("/repositories/{id}/init", post(runs::init))
         .route("/repositories/{id}/checks", post(runs::check))
+        .route(
+            "/repositories/{id}/maintenance/preview",
+            post(maintenance::preview),
+        )
+        .route("/repositories/{id}/maintenance", post(maintenance::queue))
         .route("/repositories/{id}/health", get(health::repository))
         .route("/sources/{id}/runs", get(runs::list).post(runs::trigger))
         .route("/sources/{id}/health", get(health::source))
@@ -250,6 +256,8 @@ impl Modify for BasicAuth {
         repositories::test,
         runs::init,
         runs::check,
+        maintenance::preview,
+        maintenance::queue,
         runs::trigger,
         runs::list,
         runs::get,
@@ -276,6 +284,7 @@ impl Modify for BasicAuth {
         (name = "runs", description = "Backup runs: one source fanned out to its destinations"),
         (name = "operations", description = "Queued, running and finished operations; events"),
         (name = "snapshots", description = "Snapshots: browse, download files, restore"),
+        (name = "maintenance", description = "Retention (forget) and prune: preview and approve"),
         (name = "health", description = "Protection and repository health"),
         (name = "system", description = "Server information and configuration"),
     )

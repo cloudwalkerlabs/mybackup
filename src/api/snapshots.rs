@@ -108,7 +108,7 @@ impl From<(Uuid, EngineError)> for ApiError {
 }
 
 /// Error while getting a repository handle, before any request-specific work.
-enum OpenError {
+pub(super) enum OpenError {
     Engine(EngineError),
     Job(JobFailure),
 }
@@ -119,7 +119,7 @@ impl From<EngineError> for OpenError {
     }
 }
 
-fn open_error(repo: Uuid, e: OpenError) -> ApiError {
+pub(super) fn open_error(repo: Uuid, e: OpenError) -> ApiError {
     match e {
         OpenError::Engine(e) => (repo, e).into(),
         OpenError::Job(f) => match f.category {
@@ -135,13 +135,13 @@ fn open_error(repo: Uuid, e: OpenError) -> ApiError {
 
 // ---- Repository access --------------------------------------------------------------------
 
-struct ReadTarget {
-    repo: Repository,
-    known: Option<String>,
-    others: Vec<(String, Uuid)>,
+pub(super) struct ReadTarget {
+    pub repo: Repository,
+    pub known: Option<String>,
+    pub others: Vec<(String, Uuid)>,
 }
 
-async fn read_target(st: &AppState, id: Uuid) -> Result<ReadTarget, ApiError> {
+pub(super) async fn read_target(st: &AppState, id: Uuid) -> Result<ReadTarget, ApiError> {
     let cur = st.config().current();
     let repo = cur
         .file
@@ -995,13 +995,13 @@ pub async fn restore(
     })?;
     let key = super::runs::idempotency_key(&headers)?;
     let params = OpParams {
-        read_data: false,
         restore: Some(RestoreParams {
             snapshot_id: snapshot.clone(),
             paths: v.paths.iter().map(|p| SnapshotPath::new(p)).collect(),
             target: target.clone(),
             conflict: req.conflict,
         }),
+        ..Default::default()
     };
     let (op_id, created) = st
         .scheduler()

@@ -37,6 +37,10 @@ fn default_timezone() -> String {
     "UTC".to_string()
 }
 
+fn is_utc(tz: &str) -> bool {
+    tz == "UTC"
+}
+
 /// Where a secret value comes from. Exactly one field must be set.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -104,18 +108,31 @@ pub struct Repository {
     pub s3: Option<S3Options>,
     /// Repository password reference.
     pub password: SecretRef,
-    /// Five-field cron expression for forget/prune (scheduled from M4).
+    /// Five-field cron expression for scheduled maintenance: apply every destination's
+    /// retention policy (forget), then prune. Setting it declares that this service owns
+    /// maintenance of the repository.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub maintenance_cron: Option<String>,
-    /// Five-field cron expression for integrity checks (scheduled from M4).
+    /// Five-field cron expression for scheduled integrity checks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check_cron: Option<String>,
+    /// Scheduled checks also read and verify all pack data (downloads the repository).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub check_read_data: bool,
+    /// IANA time zone for `maintenance_cron` and `check_cron`.
+    #[serde(default = "default_timezone", skip_serializing_if = "is_utc")]
+    pub timezone: String,
     /// Deferred-deletion grace for prune, e.g. `48h`. Minimum 23h.
     #[serde(default = "default_keep_delete")]
     pub keep_delete: String,
     /// Overlapping maintenance with backups is not supported in v1; must be `false`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub maintenance_overlap: bool,
+    /// Other programs (Restic, Rustic, another instance) may write to this repository.
+    /// Prune is then refused and `maintenance_cron` is not allowed: this service cannot
+    /// keep their backups from overlapping a prune (PLAN.md §11).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub shared: bool,
 }
 
 /// Retention per destination. At least one rule must keep a snapshot (delete-all is rejected).
@@ -277,6 +294,15 @@ pub fn validate(
             if let Some(c) = cron {
                 check_cron(c, &format!("{at}.{field}"), issues);
             }
+        }
+        if jiff::tz::TimeZone::get(&r.timezone).is_err() {
+            issues.push(format!("{at}.timezone"), "unknown IANA time zone");
+        }
+        if r.shared && r.maintenance_cron.is_some() {
+            issues.push(
+                format!("{at}.maintenance_cron"),
+                "not allowed for a shared repository (other writers could overlap a prune)",
+            );
         }
         match parse_duration(&r.keep_delete) {
             Ok(secs) if secs < MIN_KEEP_DELETE_SECS => issues.push(
@@ -539,6 +565,9 @@ mod tests {
             check_cron: None,
             keep_delete: DEFAULT_KEEP_DELETE.into(),
             maintenance_overlap: false,
+            check_read_data: false,
+            timezone: "UTC".into(),
+            shared: false,
         }
     }
 
@@ -669,6 +698,7 @@ mod tests {
         r.keep_delete = "1h".into();
         r.password = SecretRef::default();
         r.maintenance_overlap = true;
+        r.timezone = "Nowhere/Land".into();
         let mut s = source("Apps", &["/data"], &[&r]);
         s.cron = Some("61 * * * *".into());
         s.timezone = "Mars/Olympus".into();
@@ -679,6 +709,7 @@ mod tests {
             [
                 "repositories[0].password",
                 "repositories[0].maintenance_cron",
+                "repositories[0].timezone",
                 "repositories[0].keep_delete",
                 "repositories[0].maintenance_overlap",
                 "sources[0].cron",
@@ -686,6 +717,19 @@ mod tests {
                 "sources[0].max_backup_age",
             ],
             "{got:#?}"
+        );
+    }
+
+    #[test]
+    fn shared_repositories_have_no_scheduled_maintenance() {
+        let mut r = repo("NAS", "/repos/nas");
+        r.shared = true;
+        r.check_cron = Some("0 4 * * *".into());
+        assert_eq!(issues(std::slice::from_ref(&r), &[]), vec![]);
+        r.maintenance_cron = Some("0 3 * * 0".into());
+        assert_eq!(
+            fields(&issues(&[r], &[])),
+            ["repositories[0].maintenance_cron"]
         );
     }
 

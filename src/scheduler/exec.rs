@@ -9,8 +9,10 @@ use crate::domain::{Repository, Source};
 use crate::engine::{
     self, BackupRequest, CheckDepth, EngineError, ErrorCategory, OpContext, OpenRepo, RepoInfo,
 };
-use crate::ops::{OpResult, RestoreParams, RestoreResult, category, engine_category};
-use crate::{recovery, secret};
+use crate::ops::{
+    ForgetResult, OpResult, PruneResult, RestoreParams, RestoreResult, category, engine_category,
+};
+use crate::{domain, maintenance, recovery, secret};
 
 #[derive(Debug, Clone)]
 pub enum Job {
@@ -32,6 +34,15 @@ pub enum Job {
         /// Restore root of the running service.
         root: PathBuf,
     },
+    Forget {
+        repository: Repository,
+        /// Retention of every source with a destination in the repository.
+        scopes: Vec<maintenance::Scope>,
+        approved: Option<Vec<String>>,
+    },
+    Prune {
+        repository: Repository,
+    },
 }
 
 impl Job {
@@ -40,7 +51,9 @@ impl Job {
             Self::Backup { repository, .. }
             | Self::Init { repository }
             | Self::Check { repository, .. }
-            | Self::Restore { repository, .. } => repository,
+            | Self::Restore { repository, .. }
+            | Self::Forget { repository, .. }
+            | Self::Prune { repository } => repository,
         }
     }
 }
@@ -238,6 +251,67 @@ impl Executor for EngineExecutor {
                             symlinks: done.inspection.symlinks,
                             bytes_restored: done.bytes_restored,
                             special_skipped: done.inspection.special_skipped,
+                        }),
+                        ..identity_result(&info)
+                    },
+                    identity: Some(info),
+                    snapshot_id: None,
+                })
+            }
+            Job::Forget {
+                scopes, approved, ..
+            } => {
+                let repo = engine::open(&spec, ctx)?;
+                let info = repo.info();
+                verify_identity(input, &info)?;
+                // Revalidated against the snapshots and configuration of this moment.
+                let plan = maintenance::plan(&repo, scopes, jiff::Timestamp::now())?;
+                let (remove, not_approved, no_longer_selected) =
+                    maintenance::approve(&plan.forget, approved.as_deref());
+                if !remove.is_empty() {
+                    repo.forget(&remove)?;
+                }
+                Ok(JobOutcome {
+                    result: OpResult {
+                        forget: Some(ForgetResult {
+                            kept: plan.kept + not_approved.len() as u64,
+                            removed: remove,
+                            not_approved,
+                            no_longer_selected,
+                            unmanaged: plan.unmanaged,
+                        }),
+                        ..identity_result(&info)
+                    },
+                    identity: Some(info),
+                    snapshot_id: None,
+                })
+            }
+            Job::Prune { repository } => {
+                if repository.shared {
+                    return Err(JobFailure::new(
+                        category::REPOSITORY_SHARED,
+                        "the repository is marked as shared with other writers",
+                    ));
+                }
+                let grace = domain::parse_duration(&repository.keep_delete)
+                    .ok()
+                    .filter(|s| *s >= domain::MIN_KEEP_DELETE_SECS)
+                    .ok_or_else(|| {
+                        JobFailure::new(category::INVALID_REQUEST, "keep_delete is below 23h")
+                    })?;
+                let repo = engine::open(&spec, ctx)?;
+                let info = repo.info();
+                verify_identity(input, &info)?;
+                let s = repo.prune(std::time::Duration::from_secs(grace as u64))?;
+                Ok(JobOutcome {
+                    result: OpResult {
+                        prune: Some(PruneResult {
+                            packs_marked: s.packs_to_remove,
+                            packs_repacked: s.packs_to_repack,
+                            marked_packs_deleted: s.marked_packs_to_remove,
+                            marked_packs_recovered: s.marked_packs_to_recover,
+                            bytes_unreferenced: s.bytes_unreferenced,
+                            keep_delete: repository.keep_delete.clone(),
                         }),
                         ..identity_result(&info)
                     },

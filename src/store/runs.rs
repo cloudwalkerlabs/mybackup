@@ -89,6 +89,12 @@ pub struct RepositoryEvidence {
     pub last_full_check_success_at: Option<String>,
     /// An engine panic happened after the last successful check.
     pub panicked_since_check: bool,
+    pub last_forget_success_at: Option<String>,
+    pub last_prune_success_at: Option<String>,
+    /// Latest finished forget or prune: (kind, state, error category, finished at).
+    pub last_maintenance: Option<(OpKind, OpState, Option<String>, String)>,
+    /// Forget/prune refused until a check succeeds.
+    pub maintenance_blocked: Option<super::MaintenanceBlock>,
 }
 
 fn uuid(s: Option<String>) -> Option<Uuid> {
@@ -259,7 +265,7 @@ async fn refresh_run_tx(
 }
 
 impl Store {
-    async fn immediate(&self) -> Result<Transaction<'static, Sqlite>, StoreError> {
+    pub(super) async fn immediate(&self) -> Result<Transaction<'static, Sqlite>, StoreError> {
         Ok(self.pool.begin_with("BEGIN IMMEDIATE").await?)
     }
 
@@ -459,14 +465,15 @@ impl Store {
         Ok(rows.iter().map(op_from_row).collect())
     }
 
-    /// Whether an exclusive operation (init, check) waits for admission on a repository.
+    /// Whether an exclusive operation (init, check, forget, prune) waits for admission on a repository.
     pub async fn exclusive_waiting(
         &self,
         repository_id: Uuid,
         at: &str,
     ) -> Result<bool, StoreError> {
         Ok(sqlx::query(
-            "SELECT 1 FROM operations WHERE repository_id = ? AND kind IN ('init', 'check') \
+            "SELECT 1 FROM operations WHERE repository_id = ? \
+             AND kind IN ('init', 'check', 'forget', 'prune') \
              AND (state = 'queued' OR (state = 'retry_wait' AND not_before <= ?)) LIMIT 1",
         )
         .bind(repository_id.to_string())
@@ -936,6 +943,46 @@ impl Store {
                     (Some(_), None) => true,
                     _ => false,
                 };
+            }
+        }
+        for r in sqlx::query(
+            "SELECT repository_id, kind, MAX(finished_at) FROM operations \
+             WHERE kind IN ('forget', 'prune') AND state = 'succeeded' \
+             GROUP BY repository_id, kind",
+        )
+        .fetch_all(&self.pool)
+        .await?
+        {
+            if let Ok(id) = r.get::<String, _>(0).parse() {
+                let e = out.entry(id).or_default();
+                if r.get::<&str, _>(1) == "forget" {
+                    e.last_forget_success_at = r.get(2);
+                } else {
+                    e.last_prune_success_at = r.get(2);
+                }
+            }
+        }
+        // Latest finished forget/prune per repository (bare column of MAX() in SQLite).
+        for r in sqlx::query(
+            "SELECT repository_id, kind, state, error_category, MAX(finished_at) \
+             FROM operations WHERE kind IN ('forget', 'prune') \
+             AND state IN ('succeeded', 'failed', 'interrupted') GROUP BY repository_id",
+        )
+        .fetch_all(&self.pool)
+        .await?
+        {
+            if let (Ok(id), Some(kind), Some(state), Some(at)) = (
+                r.get::<String, _>(0).parse(),
+                OpKind::parse(r.get(1)),
+                OpState::parse(r.get(2)),
+                r.get::<Option<String>, _>(4),
+            ) {
+                out.entry(id).or_default().last_maintenance = Some((kind, state, r.get(3), at));
+            }
+        }
+        for id in self.maintained_repositories().await? {
+            if let Some(b) = self.maintenance_blocked(id).await? {
+                out.entry(id).or_default().maintenance_blocked = Some(b);
             }
         }
         Ok(out)
