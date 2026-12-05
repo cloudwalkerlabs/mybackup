@@ -23,7 +23,7 @@ jiff = { version = "0.2", features = ["serde", "tzdb-bundle-always"] }
 jiff1 = { package = "jiff", version = "1.1", features = ["tzdb-bundle-always"] }
 axum = { version = "0.8", default-features = false, features = ["macros", "http1", "json", "query", "tokio", "tracing", "matched-path", "original-uri"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "signal", "net", "fs", "sync", "time"] }
-sqlx = { version = "0.8.6", default-features = false, features = ["sqlite", "runtime-tokio", "migrate", "macros"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "runtime-tokio", "migrate", "macros"] }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
 utoipa = { version = "6.0.0", features = ["uuid", "yaml"] }
 tower-http = { version = "0.7.1", features = ["set-header", "limit"] }

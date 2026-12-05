@@ -168,13 +168,13 @@ impl Store {
         .fetch_one(&self.pool)
         .await?
         .get::<Option<String>, _>(0);
-        let unclean = sqlx::query(&format!(
+        let unclean = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT MAX(finished_at) FROM operations WHERE repository_id = ? \
              AND started_at IS NOT NULL AND ( \
                (kind = 'prune' AND state IN ('failed', 'cancelled', 'interrupted') \
                 AND COALESCE(error_category, '') NOT IN ({BENIGN})) \
                OR (kind IN ('forget', 'prune') AND error_category = 'panicked'))"
-        ))
+        )))
         .bind(&repo)
         .fetch_one(&self.pool)
         .await?
