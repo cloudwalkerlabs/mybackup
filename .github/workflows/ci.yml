@@ -59,11 +59,11 @@ jobs:
           if readelf -l "$bin" | grep -q INTERP; then echo "dynamic loader requested" >&2; exit 1; fi
           mkdir -p dist/${{ matrix.arch }} && cp "$bin" dist/${{ matrix.arch }}/
       - name: Native smoke test
-        run: dist/${{ matrix.arch }}/backup-manager selftest
+        run: dist/${{ matrix.arch }}/backup-manager engine selftest
       - name: Container smoke test (distroless, non-root)
         run: |
           docker build --platform linux/${{ matrix.arch }} -t backup-manager:smoke .
-          docker run --rm backup-manager:smoke selftest
+          docker run --rm backup-manager:smoke engine selftest
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: backup-manager-${{ matrix.target }}

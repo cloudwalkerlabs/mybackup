@@ -32,12 +32,33 @@ ADRs for worker isolation, backend features and libc ✅ ([0001](adr/0001-rustic
 - **Not yet measured:** memory/CPU with large indexes (many snapshots, large repos),
   network timeouts and interrupted uploads against S3, disk-full on restore.
 - **Binary size** ~31 MB from all opendal services; optional slimming later (ADR 0001).
-- **Spike CLI** (`src/main.rs`) is temporary and is replaced in M1.
+- **Spike CLI** replaced in M1; its commands live on as the hidden `engine` subcommand.
 
-## M1 — API foundation
+## M1 — API foundation: complete (2026-12-05)
 
-Not started. Next: Clap/config/secret resolution, SQLite state + migrations, domain model,
-source/repository CRUD, Basic/insecure auth, OpenAPI, liveness/readiness.
+Gate (PLAN.md §14): API usable without frontend ✅ · restart persistence ✅ · config
+validation ✅ · secrets redacted ✅ · authentication/CSRF tests ✅. Decisions:
+[ADR 0005](adr/0005-configuration-and-api-foundation.md).
+
+| Item | Result | Evidence |
+|---|---|---|
+| Clap CLI + `BACKUP_*` env, precedence CLI > env > TOML > defaults | ✅ `serve` (default), `config validate`, `config reload`, `health`, `version` | `src/cli.rs`, `tests/cli.rs`, `config::tests` |
+| Config file: schema, validation, atomic 0600 writes, revisions/ETag, reload, read-only mode, last-known-good | ✅ | `src/config.rs`, `src/domain.rs`, `tests/api.rs` |
+| Secret references (file/env), never returned or stored | ✅ API, config file and DB checked for the secret value | `state_survives_restart`, `Harness::call` |
+| SQLite state + migrations, instance lock | ✅ SQLx/SQLite WAL; config revisions, audit events, repository identities | `src/store.rs`, `migrations/` |
+| Domain model, source/destination/repository CRUD | ✅ incl. field-level validation errors, in-use protection | `source_and_repository_crud`, `validation_errors_point_at_fields` |
+| Basic / insecure auth, failed-login limiting, CSRF, security headers | ✅ | `src/auth.rs`, `tests/api.rs` |
+| OpenAPI | ✅ generated, checked in, drift test | `openapi/v1.yaml`, `openapi_document_is_current` |
+| Liveness / readiness | ✅ `/health/live`, `/health/ready`; authenticated unless `--public-liveness` | `readiness_and_repository_test`, `tests/cli.rs` |
+| Repository connectivity test + alias detection | ✅ bounded, read-only; identity conflicts reported | `readiness_and_repository_test` |
+| Integration harness | ✅ real server on ephemeral port; real binary for CLI | `tests/api.rs`, `tests/cli.rs` |
+
+### Carried forward / open
+
+- **Deferred to M2:** repository `init` endpoint, runs, `backup` CLI command, `/metrics`,
+  detailed health, turning identity conflicts into admission refusals.
+- **Secret values via API** (for the M5 wizard) are not accepted; references only.
+- Spike CLI moved under the hidden `engine` subcommand (used by Restic compat and smoke tests).
 
 ## M2–M6
 

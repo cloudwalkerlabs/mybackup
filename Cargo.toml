@@ -18,12 +18,29 @@ clap = { version = "4", features = ["derive", "env"] }
 anyhow = "1"
 sha2 = "0.10"
 hex = "0.4"
-jiff = "0.2"
+jiff = { version = "0.2", features = ["serde", "tzdb-bundle-always"] }
+axum = { version = "0.8", default-features = false, features = ["macros", "http1", "json", "query", "tokio", "tracing", "matched-path", "original-uri"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "signal", "net", "fs", "sync", "time"] }
+sqlx = { version = "0.8.6", default-features = false, features = ["sqlite", "runtime-tokio", "migrate", "macros"] }
+tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
+utoipa = { version = "6.0.0", features = ["uuid", "yaml"] }
+tower-http = { version = "0.7.1", features = ["set-header", "limit"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["json"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+toml = "1.2.3"
+subtle = "2.6.1"
+base64 = "0.23.1"
+croner = { version = "5.0.1", default-features = false, features = ["std", "jiff"] }
+tracing = "0.1.44"
+uuid = { version = "1.29.3", features = ["v4", "serde"] }
 
 [dev-dependencies]
 tempfile = "3"
 rand = "0.9"
 env_logger = "0.11"
+tower = { version = "0.5.3", features = ["util"] }
+uuid = "1.29.3"
 
 [profile.release]
 lto = "thin"

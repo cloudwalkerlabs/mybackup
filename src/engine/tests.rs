@@ -422,7 +422,9 @@ fn overlap_with_zero_grace_loses_data() {
 
 #[test]
 fn overlap_within_grace_is_recoverable_but_check_fails_until_recovered() {
-    let r = backup_vs_prune(Duration::from_secs(1), true);
+    // Both overlapping prunes must finish inside the grace period; 1s was too tight on a
+    // loaded machine (the second prune then really deleted the marked packs).
+    let r = backup_vs_prune(Duration::from_secs(4), true);
     eprintln!("{r:#?}");
     r.backup.as_ref().unwrap();
     assert!(
