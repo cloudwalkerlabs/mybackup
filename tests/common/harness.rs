@@ -144,3 +144,78 @@ pub fn codes(v: &Value) -> (String, Vec<String>) {
             .collect(),
     )
 }
+
+const UNFINISHED_STATES: [&str; 4] = ["queued", "running", "retry_wait", "cancel_requested"];
+
+impl Harness {
+    /// Polls a run or operation until it reaches a terminal state.
+    pub async fn wait_finished(&self, path: &str) -> Value {
+        for _ in 0..1200 {
+            let (s, v) = self.get(path).await;
+            assert_eq!(s, StatusCode::OK, "{v}");
+            if !UNFINISHED_STATES.contains(&v["state"].as_str().unwrap_or("")) {
+                return v;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        panic!("{path} did not finish");
+    }
+
+    /// Initializes a configured repository through the API.
+    pub async fn init_repository(&self, id: &str) {
+        let (s, v) = self
+            .post(&format!("/api/v1/repositories/{id}/init"), json!({}))
+            .await;
+        assert_eq!(s, StatusCode::ACCEPTED, "{v}");
+        let op = self
+            .wait_finished(&format!("/api/v1/operations/{}", v["id"].as_str().unwrap()))
+            .await;
+        assert_eq!(op["state"], "succeeded", "{op}");
+    }
+
+    /// Creates a source over `data` backing up to `repos`, runs it and returns
+    /// (source id, run).
+    pub async fn back_up(
+        &self,
+        name: &str,
+        data: &std::path::Path,
+        repos: &[&str],
+    ) -> (String, Value) {
+        let dests: Vec<Value> = repos
+            .iter()
+            .map(|r| json!({"repository_id": r, "retention": {"last": 3}}))
+            .collect();
+        let (s, v) = self
+            .post(
+                "/api/v1/sources",
+                json!({"name": name, "paths": [data], "exclude": ["cache"], "destinations": dests}),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        let source = v["id"].as_str().unwrap().to_string();
+        let (s, v) = self
+            .post(&format!("/api/v1/sources/{source}/runs"), json!({}))
+            .await;
+        assert_eq!(s, StatusCode::ACCEPTED, "{v}");
+        let run = self
+            .wait_finished(&format!(
+                "/api/v1/runs/{}",
+                v["run"]["id"].as_str().unwrap()
+            ))
+            .await;
+        (source, run)
+    }
+}
+
+/// Harness option: restores go below `<tempdir>/restore`.
+pub fn with_restore_root(o: &mut Overrides) {
+    let root = o
+        .state_dir
+        .as_ref()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("restore");
+    std::fs::create_dir_all(&root).unwrap();
+    o.restore_root = Some(root);
+}
