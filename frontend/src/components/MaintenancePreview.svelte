@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from './Icon.svelte';
   import { post, type Schemas } from '../lib/api';
   import { live } from '../lib/events.svelte';
   import { bytes, count, dateTime, describeRetention, shortId } from '../lib/format';
@@ -118,7 +119,7 @@
             ? `Remove ${count(preview.forget.length, 'snapshot')}${shared ? '' : ' and free space'}`
             : 'Free unused space'}</button
         >
-        <button onclick={load}>Refresh preview</button>
+        <button onclick={load}><Icon name="refresh-cw" />Refresh preview</button>
       </div>
       <p class="small muted">
         Only the snapshots listed here are removed, and only if the policy still selects them when

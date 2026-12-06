@@ -1,5 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import Icon from './components/Icon.svelte';
+  import type { IconName } from './lib/icons';
   import { app } from './lib/app.svelte';
   import { live } from './lib/events.svelte';
   import { router } from './lib/router.svelte';
@@ -15,19 +17,21 @@
   import SourceDetail from './pages/SourceDetail.svelte';
   import Sources from './pages/Sources.svelte';
 
-  const nav = [
+  const nav: { href: string; label: string; icon: IconName; match: string[] }[] = [
     {
       href: '/',
       label: 'Sources',
+      icon: 'folder',
       match: ['sources', 'source', 'source-new', 'browse', 'restore'],
     },
-    { href: '/activity', label: 'Activity', match: ['activity'] },
+    { href: '/activity', label: 'Activity', icon: 'activity', match: ['activity'] },
     {
       href: '/repositories',
       label: 'Repositories',
+      icon: 'database',
       match: ['repositories', 'repository', 'repository-new'],
     },
-    { href: '/settings', label: 'Settings', match: ['settings'] },
+    { href: '/settings', label: 'Settings', icon: 'sliders', match: ['settings'] },
   ];
 
   const route = $derived(router.route);
@@ -66,13 +70,13 @@
 
 <header class="top">
   <div class="top-inner">
-    <a href="/" class="brand">Backups</a>
+    <a href="/" class="brand"><Icon name="archive" />Backups</a>
     <nav aria-label="Main">
       <ul>
         {#each nav as item (item.href)}
           <li>
             <a href={item.href} aria-current={item.match.includes(route.name) ? 'page' : undefined}
-              >{item.label}</a
+              ><Icon name={item.icon} />{item.label}</a
             >
           </li>
         {/each}
@@ -123,7 +127,14 @@
     min-height: 3.25rem;
   }
 
+  .brand :global(.icon) {
+    color: var(--accent);
+  }
+
   .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
     font-weight: 800;
     color: var(--text);
     text-decoration: none;
@@ -143,7 +154,9 @@
   }
 
   nav a {
-    display: block;
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
     padding: 0.85rem 0.6rem;
     color: var(--muted);
     text-decoration: none;
@@ -175,6 +188,11 @@
     nav {
       order: 3;
       flex-basis: 100%;
+    }
+
+    /* Keep all four sections visible on phones instead of scrolling the last one away. */
+    nav :global(.icon) {
+      display: none;
     }
   }
 </style>

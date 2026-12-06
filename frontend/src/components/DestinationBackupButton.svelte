@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from './Icon.svelte';
   import { backUpNow } from '../lib/actions';
   import { live } from '../lib/events.svelte';
   import { toApiError } from '../lib/load.svelte';
@@ -45,7 +46,8 @@
     type="button"
     disabled={disabled || busy}
     onclick={run}
-    aria-label="{label} for {sourceName} to {repositoryName}">{label}</button
+    aria-label="{label} for {sourceName} to {repositoryName}"
+    ><Icon name={retry ? 'rotate-ccw' : 'upload-cloud'} />{label}</button
   >
   {#if message}<span class="small muted" class:failed role="status">{message}</span>{/if}
 </div>

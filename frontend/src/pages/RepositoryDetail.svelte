@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from '../components/Icon.svelte';
   import Badge from '../components/Badge.svelte';
   import Confirm from '../components/Confirm.svelte';
   import ErrorBox from '../components/ErrorBox.svelte';
@@ -127,10 +128,13 @@
     <div class="row">
       {#if h}<Badge tone={REPO_STATUS[h.status].tone} label={REPO_STATUS[h.status].label} />{/if}
       <button onclick={runTest} disabled={testing}
-        >{testing ? 'Testing…' : 'Test connection'}</button
+        ><Icon name="plug" />{testing ? 'Testing…' : 'Test connection'}</button
       >
-      <button onclick={() => (checkOpen = true)}>Check integrity</button>
-      <a class="button" href="/browse?repository={id}">Browse snapshots</a>
+      <button onclick={() => (checkOpen = true)}><Icon name="shield-check" />Check integrity</button
+      >
+      <a class="button" href="/browse?repository={id}"
+        ><Icon name="folder-open" />Browse snapshots</a
+      >
     </div>
   </div>
 
@@ -153,7 +157,8 @@
         {#if test.error?.message}<div class="small">{test.error.message}</div>{/if}
         {#if test.error?.category === 'not_initialized' && !app.readOnly}
           <div class="form-actions">
-            <button class="primary" onclick={init}>Set up repository</button>
+            <button class="primary" onclick={init}><Icon name="database" />Set up repository</button
+            >
           </div>
         {/if}
       </div>
@@ -286,7 +291,7 @@
       {/if}
       <div class="form-actions">
         <button onclick={() => (showPreview = !showPreview)} aria-expanded={showPreview}
-          >{showPreview ? 'Hide cleanup preview' : 'Preview cleanup…'}</button
+          ><Icon name="eye" />{showPreview ? 'Hide cleanup preview' : 'Preview cleanup…'}</button
         >
       </div>
     </section>
@@ -319,7 +324,10 @@
         </table>
       </div>
     {:else if ops.data}
-      <div class="card empty"><p>Nothing has run on this repository yet besides backups.</p></div>
+      <div class="card empty">
+        <Icon name="activity" />
+        <p>Nothing has run on this repository yet besides backups.</p>
+      </div>
     {:else}
       <Loading />
     {/if}
@@ -341,7 +349,7 @@
           sources first.
         </p>
         <button class="danger" disabled={r.used_by.length > 0} onclick={() => (removeOpen = true)}
-          >Remove repository…</button
+          ><Icon name="trash" />Remove repository…</button
         >
       </div>
     </section>

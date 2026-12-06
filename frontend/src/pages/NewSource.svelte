@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from '../components/Icon.svelte';
   import { tick } from 'svelte';
   import ErrorBox from '../components/ErrorBox.svelte';
   import RepositoryForm from '../components/RepositoryForm.svelte';
@@ -178,7 +179,7 @@
           <RepositoryForm oncreated={created} oncancel={() => (adding = false)} />
         </div>
       {:else}
-        <button onclick={() => (adding = true)}>Add a new repository…</button>
+        <button onclick={() => (adding = true)}><Icon name="plus" />Add a new repository…</button>
       {/if}
     {:else if step === 2}
       {#each selected as id, i (id)}
@@ -235,11 +236,16 @@
     {#if stepError}<p class="error-text" role="alert">{stepError}</p>{/if}
 
     <div class="form-actions">
-      {#if step > 0}<button onclick={() => go(step - 1)}>Back</button>{/if}
+      {#if step > 0}<button onclick={() => go(step - 1)}><Icon name="arrow-left" />Back</button
+        >{/if}
       {#if step < STEPS.length - 1}
-        <button class="primary" onclick={() => go(step + 1)} disabled={adding}>Next</button>
+        <button class="primary" onclick={() => go(step + 1)} disabled={adding}
+          >Next<Icon name="arrow-right" /></button
+        >
       {:else}
-        <button class="primary" onclick={save} disabled={busy}>Save and back up</button>
+        <button class="primary" onclick={save} disabled={busy}
+          ><Icon name="upload-cloud" />Save and back up</button
+        >
       {/if}
       <a class="button" href="/">Cancel</a>
     </div>

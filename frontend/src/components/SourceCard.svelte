@@ -1,8 +1,10 @@
 <script lang="ts">
+  import Icon from './Icon.svelte';
   import type { Operation, Source, SourceHealth } from '../lib/api';
   import { app } from '../lib/app.svelte';
   import { live } from '../lib/events.svelte';
   import { bytes } from '../lib/format';
+  import { BACKEND_ICON } from '../lib/icons';
   import { backupStatus } from '../lib/status';
   import Badge from './Badge.svelte';
   import DestinationBackupButton from './DestinationBackupButton.svelte';
@@ -41,9 +43,12 @@
         {@const name = d?.repository_name ?? app.repoName(dest.repository_id)}
         {@const prog = progressOf(dest.repository_id)}
         {@const badge = d && backupStatus(d)}
+        {@const backend = app.repositories.data?.find((r) => r.id === dest.repository_id)?.backend}
         <li>
           <div class="row spread">
-            <span>{name}</span>
+            <span class="repo"
+              ><Icon name={backend ? BACKEND_ICON[backend] : 'database'} />{name}</span
+            >
             {#if badge}<Badge tone={badge.tone} label={badge.label} />{/if}
           </div>
           {#if d}
@@ -109,7 +114,7 @@
 
   <div class="row actions">
     <a class="button" href="/browse?source={source.id}" aria-label="Browse backups of {source.name}"
-      >Browse backups</a
+      ><Icon name="folder-open" />Browse backups</a
     >
   </div>
 </article>
@@ -131,6 +136,19 @@
 
   .source h2 a:hover {
     text-decoration: underline;
+  }
+
+  .repo {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-weight: 600;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .repo :global(.icon) {
+    color: var(--muted);
   }
 
   .stats {

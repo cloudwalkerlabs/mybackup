@@ -236,9 +236,27 @@ code,
   color: var(--ok);
 }
 
+.notice.with-icon {
+  display: flex;
+  gap: 0.6rem;
+  align-items: flex-start;
+}
+
+.notice.with-icon > .icon {
+  margin-top: 0.15em;
+}
+
 .notice ul {
   margin: 0.25rem 0 0;
   padding-left: 1.25rem;
+}
+
+/* Icons are decorative (aria-hidden) and sized to the surrounding text. */
+.icon {
+  width: 1.15em;
+  height: 1.15em;
+  flex-shrink: 0;
+  vertical-align: -0.2em;
 }
 
 /* Badges: always text, never colour alone */
@@ -253,12 +271,9 @@ code,
   white-space: nowrap;
 }
 
-.badge::before {
-  content: '';
-  width: 0.5rem;
-  height: 0.5rem;
-  border-radius: 50%;
-  background: currentColor;
+.badge .icon {
+  width: 0.95em;
+  height: 0.95em;
 }
 
 .tone-ok {
@@ -562,6 +577,13 @@ dialog::backdrop {
 
 .empty p {
   color: var(--muted);
+}
+
+.empty > .icon {
+  width: 2.5rem;
+  height: 2.5rem;
+  color: var(--muted);
+  margin-bottom: 0.5rem;
 }
 
 ol.steps {
