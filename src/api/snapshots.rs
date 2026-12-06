@@ -890,7 +890,14 @@ fn free_bytes(p: &Path) -> Option<u64> {
     let mut cur = p;
     loop {
         if let Ok(s) = nix::sys::statvfs::statvfs(cur) {
-            return Some(s.blocks_available() * s.fragment_size());
+            // statvfs field widths are platform-specific (`fsblkcnt_t` is u32 on macOS, u64 on
+            // Linux), so widen explicitly; the conversions are no-ops on Linux.
+            #[allow(clippy::useless_conversion)]
+            let (avail, frag) = (
+                u64::from(s.blocks_available()),
+                u64::from(s.fragment_size()),
+            );
+            return avail.checked_mul(frag);
         }
         cur = cur.parent()?;
     }
