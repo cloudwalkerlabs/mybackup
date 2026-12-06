@@ -3,15 +3,20 @@
 //! Multi-statement changes run in `BEGIN IMMEDIATE` transactions so concurrent writers
 //! queue on SQLite's lock (busy timeout) instead of failing a read-to-write upgrade.
 
+use std::collections::HashMap;
+
+use jiff::Timestamp;
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, Sqlite, Transaction};
 use uuid::Uuid;
 
-use super::{Store, StoreError, now};
+use super::{Store, StoreError, now, ts};
+use crate::domain::Source;
 use crate::ops::{
     OpError, OpKind, OpParams, OpResult, OpState, Operation, Progress, Run, RunState, Trigger,
     category,
 };
+use crate::scheduler::cron::Schedule;
 
 const OP_COLS: &str = "seq, id, kind, run_id, source_id, repository_id, state, params, attempt, \
     max_attempts, not_before, cancel_requested, config_revision, created_at, started_at, \
@@ -70,6 +75,7 @@ pub struct DestinationEvidence {
     pub last_success_at: Option<String>,
     pub last_success_snapshot: Option<String>,
     pub last_success_item_errors: u64,
+    pub last_success_bytes_processed: Option<u64>,
     pub last_attempt_at: Option<String>,
     pub last_attempt_state: Option<OpState>,
     pub last_error_category: Option<String>,
@@ -226,6 +232,30 @@ async fn queued_run_of(
     Ok(row.and_then(|r| r.get::<String, _>(0).parse().ok()))
 }
 
+/// Adds missing destinations to a queued run. Returns whether it changed.
+async fn add_backup_ops(
+    tx: &mut Transaction<'_, Sqlite>,
+    run_id: Uuid,
+    source_id: Uuid,
+    repos: &[Uuid],
+    max_attempts: u32,
+) -> Result<bool, StoreError> {
+    let have: Vec<String> =
+        sqlx::query_scalar("SELECT repository_id FROM operations WHERE run_id = ?")
+            .bind(run_id.to_string())
+            .fetch_all(&mut **tx)
+            .await?;
+    let at = now();
+    let mut changed = false;
+    for r in repos {
+        if !have.contains(&r.to_string()) {
+            insert_backup_op(tx, run_id, source_id, *r, max_attempts, &at).await?;
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
 async fn refresh_run_tx(
     tx: &mut Transaction<'_, Sqlite>,
     run_id: &str,
@@ -292,20 +322,7 @@ impl Store {
             return Ok((id.parse().unwrap_or_default(), Enqueued::Idempotent));
         }
         if let Some(run_id) = queued_run_of(&mut tx, source_id).await? {
-            let have: Vec<String> =
-                sqlx::query("SELECT repository_id FROM operations WHERE run_id = ?")
-                    .bind(run_id.to_string())
-                    .fetch_all(&mut *tx)
-                    .await?
-                    .iter()
-                    .map(|r| r.get(0))
-                    .collect();
-            let at = now();
-            for r in repos {
-                if !have.contains(&r.to_string()) {
-                    insert_backup_op(&mut tx, run_id, source_id, *r, max_attempts, &at).await?;
-                }
-            }
+            add_backup_ops(&mut tx, run_id, source_id, repos, max_attempts).await?;
             if let Some(key) = idempotency_key {
                 sqlx::query(
                     "UPDATE runs SET idempotency_key = ? WHERE id = ? AND idempotency_key IS NULL",
@@ -333,74 +350,96 @@ impl Store {
         Ok((id, Enqueued::Created))
     }
 
-    /// The schedule state of a source: (cron, timezone, last handled tick).
-    pub async fn schedule_state(
+    /// Evaluates one source's destination schedules and commits cursor updates with
+    /// their queued work. Missed ticks coalesce independently for each destination.
+    pub async fn schedule_backups(
         &self,
-        source_id: Uuid,
-    ) -> Result<Option<(String, String, String)>, StoreError> {
-        Ok(
-            sqlx::query("SELECT cron, timezone, last_tick FROM schedule_state WHERE source_id = ?")
-                .bind(source_id.to_string())
-                .fetch_optional(&self.pool)
-                .await?
-                .map(|r| (r.get(0), r.get(1), r.get(2))),
-        )
-    }
-
-    /// Starts (or restarts, after the schedule changed) tracking a source's schedule.
-    pub async fn reset_schedule(
-        &self,
-        source_id: Uuid,
-        cron: &str,
-        timezone: &str,
-        last_tick: &str,
-    ) -> Result<(), StoreError> {
-        sqlx::query(
-            "INSERT INTO schedule_state (source_id, cron, timezone, last_tick) VALUES (?, ?, ?, ?) \
-             ON CONFLICT (source_id) DO UPDATE SET cron = excluded.cron, \
-             timezone = excluded.timezone, last_tick = excluded.last_tick",
-        )
-        .bind(source_id.to_string())
-        .bind(cron)
-        .bind(timezone)
-        .bind(last_tick)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
-
-    /// Handles a due cron tick: advances the schedule state and, in the same transaction,
-    /// queues a scheduled run unless one is already queued (coalesced). The unique
-    /// (source, instant) key makes this idempotent across restarts. Returns the new run.
-    pub async fn enqueue_scheduled_run(
-        &self,
-        source_id: Uuid,
-        tick: &str,
-        repos: &[Uuid],
+        source: &Source,
+        observed_at: Timestamp,
         max_attempts: u32,
     ) -> Result<Option<Uuid>, StoreError> {
+        let source_id = source.id.to_string();
         let mut tx = self.immediate().await?;
-        sqlx::query("UPDATE schedule_state SET last_tick = ? WHERE source_id = ?")
-            .bind(tick)
-            .bind(source_id.to_string())
+        let states: Vec<(String, String, String, String)> = sqlx::query_as(
+            "SELECT repository_id, cron, timezone, last_tick FROM destination_schedule_state \
+             WHERE source_id = ?",
+        )
+        .bind(&source_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut states: HashMap<_, _> = states
+            .into_iter()
+            .map(|(id, cron, timezone, tick)| (id, (cron, timezone, tick)))
+            .collect();
+        let mut repos = Vec::new();
+        let mut latest: Option<Timestamp> = None;
+        for dest in source.destinations.iter().filter(|d| d.enabled) {
+            let Some(expr) = dest.cron.as_deref() else {
+                continue;
+            };
+            let Ok(schedule) = Schedule::parse(expr, &source.timezone) else {
+                continue;
+            };
+            let repo_id = dest.repository_id.to_string();
+            let last = states
+                .remove(&repo_id)
+                .filter(|(cron, zone, _)| cron == expr && zone == &source.timezone)
+                .and_then(|(_, _, tick)| tick.parse().ok());
+            let cursor = if let Some(last) = last {
+                let Some(tick) = schedule.due(last, observed_at) else {
+                    continue;
+                };
+                latest = Some(latest.map_or(tick, |old| old.max(tick)));
+                repos.push(dest.repository_id);
+                tick
+            } else {
+                observed_at
+            };
+            sqlx::query(
+                "INSERT INTO destination_schedule_state (source_id, repository_id, cron, timezone, \
+                 last_tick) VALUES (?, ?, ?, ?, ?) ON CONFLICT (source_id, repository_id) \
+                 DO UPDATE SET cron = excluded.cron, timezone = excluded.timezone, \
+                 last_tick = excluded.last_tick",
+            )
+            .bind(&source_id)
+            .bind(repo_id)
+            .bind(expr)
+            .bind(&source.timezone)
+            .bind(ts(cursor))
             .execute(&mut *tx)
             .await?;
-        let id = if queued_run_of(&mut tx, source_id).await?.is_some() || repos.is_empty() {
-            None
-        } else {
-            insert_run(
-                &mut tx,
-                source_id,
-                Trigger::Scheduled,
-                Some(tick),
-                None,
-                repos,
-                max_attempts,
+        }
+        for repo_id in states.keys() {
+            sqlx::query(
+                "DELETE FROM destination_schedule_state WHERE source_id = ? AND repository_id = ?",
             )
-            .await?
+            .bind(&source_id)
+            .bind(repo_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+        let run = if let Some(tick) = latest {
+            if let Some(run) = queued_run_of(&mut tx, source.id).await? {
+                add_backup_ops(&mut tx, run, source.id, &repos, max_attempts)
+                    .await?
+                    .then_some(run)
+            } else {
+                insert_run(
+                    &mut tx,
+                    source.id,
+                    Trigger::Scheduled,
+                    Some(&ts(tick)),
+                    None,
+                    &repos,
+                    max_attempts,
+                )
+                .await?
+            }
+        } else {
+            None
         };
         tx.commit().await?;
-        Ok(id)
+        Ok(run)
     }
 
     /// Queues a standalone operation (init, check). An identical operation that has not
@@ -802,7 +841,8 @@ impl Store {
         // SQLite returns the bare columns of the row holding MAX().
         for r in sqlx::query(
             "SELECT source_id, repository_id, MAX(finished_at), snapshot_id, \
-             COALESCE(json_extract(result, '$.item_errors'), 0) FROM operations \
+             COALESCE(json_extract(result, '$.item_errors'), 0), \
+             json_extract(result, '$.bytes_processed') FROM operations \
              WHERE kind = 'backup' AND state = 'succeeded' GROUP BY source_id, repository_id",
         )
         .fetch_all(&self.pool)
@@ -813,6 +853,8 @@ impl Store {
                 e.last_success_at = r.get(2);
                 e.last_success_snapshot = r.get(3);
                 e.last_success_item_errors = r.get::<i64, _>(4).max(0) as u64;
+                e.last_success_bytes_processed =
+                    r.get::<Option<i64>, _>(5).and_then(|n| n.try_into().ok());
             }
         }
         for r in sqlx::query(

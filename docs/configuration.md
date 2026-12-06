@@ -87,15 +87,21 @@ Rules enforced by `config validate`, reload and every API write:
 
 ## Backups and scheduling
 
-A source with a `cron` is backed up to each enabled destination at those times, in its
-`timezone` (DST: a time skipped by the clock change runs right after it, a repeated time
-runs once). Every run backs up to each destination independently; one failing destination
-does not stop the others. Runs and their per-destination results are kept in the state
-database (`/api/v1/sources/{id}/runs`, `/api/v1/operations`).
+Choose a backup schedule for each repository in the new source wizard. To change it
+later, open the source's **Settings**, select **Edit** beside the repository and choose
+its **Schedule**.
+
+In TOML, set `cron = "0 * * * *"` under the destination for an hourly backup. Omit
+`cron` or send `"cron": null` in a destination PATCH for manual-only backups.
+
+All backup schedules for a source use its `timezone`. Scheduled runs only include due
+destinations. **Back up now** at the source still requests all enabled destinations. Each
+destination records its own result in the state database
+(`/api/v1/sources/{id}/runs`, `/api/v1/operations`).
 
 - **Limits** (`[scheduler]`): total operations, parallel destinations per source, parallel
-  backups per repository. One run per source at a time; extra requests and missed cron
-  times are merged into the next run instead of piling up.
+  backups per repository. Missed cron times coalesce per destination, and due destinations
+  can join a run already queued for their source.
 - **Retries**: storage/network errors are retried (`retry_attempts`, `retry_delay`); wrong
   passwords, missing repositories and configuration problems are not.
 - **New repositories** must be created explicitly: `POST /api/v1/repositories/{id}/init`.

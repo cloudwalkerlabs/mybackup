@@ -323,50 +323,10 @@ impl Scheduler {
     pub async fn schedule_due(&self, now: Timestamp) -> Result<(), StoreError> {
         let cur = self.0.config.current();
         let attempts = self.limits().retry_attempts;
-        for s in cur.file.sources.iter().filter(|s| s.enabled) {
-            let Some(expr) = &s.cron else { continue };
-            let Ok(sched) = cron::Schedule::parse(expr, &s.timezone) else {
-                continue;
-            };
-            let last = match self.0.store.schedule_state(s.id).await? {
-                Some((c, tz, last)) if &c == expr && tz == s.timezone => last.parse().ok(),
-                _ => None,
-            };
-            let Some(last) = last else {
-                // New or changed schedule: start counting from now, no backfill.
-                self.0
-                    .store
-                    .reset_schedule(s.id, expr, &s.timezone, &store::ts(now))
-                    .await?;
-                continue;
-            };
-            let Some(tick) = sched.due(last, now) else {
-                continue;
-            };
-            let repos: Vec<Uuid> = s
-                .destinations
-                .iter()
-                .filter(|d| d.enabled)
-                .filter(|d| {
-                    cur.file
-                        .repositories
-                        .iter()
-                        .any(|r| r.id == d.repository_id)
-                })
-                .map(|d| d.repository_id)
-                .collect();
-            match self
-                .0
-                .store
-                .enqueue_scheduled_run(s.id, &store::ts(tick), &repos, attempts)
-                .await?
-            {
-                Some(run) => {
-                    tracing::info!(source = %s.id, %run, tick = %tick, "scheduled run queued");
-                    self.publish_run(run).await;
-                }
-                None => tracing::info!(source = %s.id, tick = %tick,
-                    "scheduled tick coalesced with a queued run (or no enabled destinations)"),
+        for source in cur.file.sources.iter().filter(|s| s.enabled) {
+            if let Some(run) = self.0.store.schedule_backups(source, now, attempts).await? {
+                tracing::info!(source = %source.id, %run, "scheduled backups queued");
+                self.publish_run(run).await;
             }
         }
         for r in &cur.file.repositories {

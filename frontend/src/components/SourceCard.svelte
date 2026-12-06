@@ -1,14 +1,14 @@
 <script lang="ts">
   import type { Operation, Source, SourceHealth } from '../lib/api';
   import { backUpNow } from '../lib/actions';
+  import { app } from '../lib/app.svelte';
   import { live } from '../lib/events.svelte';
+  import { bytes } from '../lib/format';
   import { toApiError } from '../lib/load.svelte';
-  import { STATUS } from '../lib/status';
+  import { backupStatus } from '../lib/status';
   import Badge from './Badge.svelte';
   import Time from './Time.svelte';
 
-  // Deliberately brief: is it backed up, and when is the next one. Details live on the
-  // source page (ADR 0011).
   let {
     source,
     health,
@@ -19,12 +19,7 @@
   let failed = $state(false);
   let busy = $state(false);
 
-  const status = $derived(health?.status ?? (source.enabled === false ? 'disabled' : 'unknown'));
-  const dests = $derived(health?.destinations ?? []);
-  const required = $derived(dests.filter((d) => d.status !== 'disabled').length);
-  const attention = $derived(required - dests.filter((d) => d.status === 'healthy').length);
-  const running = $derived(active.find((o) => o.state === 'running'));
-  const progress = $derived(running ? (live.progress[running.id] ?? running.progress) : null);
+  const dests = $derived(source.destinations ?? []);
 
   async function run() {
     busy = true;
@@ -39,38 +34,55 @@
       busy = false;
     }
   }
+
+  const progressOf = (repo: string) => {
+    const op = active.find((o) => o.repository_id === repo);
+    return op ? { op, p: live.progress[op.id] ?? op.progress } : undefined;
+  };
 </script>
 
 <article class="card source" aria-labelledby="src-{source.id}">
-  <div class="row spread">
-    <h2 id="src-{source.id}"><a href="/sources/{source.id}">{source.name}</a></h2>
-    <Badge tone={STATUS[status].tone} label={STATUS[status].label} />
-  </div>
+  <h2 id="src-{source.id}"><a href="/sources/{source.id}">{source.name}</a></h2>
 
-  {#if running}
-    <p class="line">Backing up…</p>
-    <progress
-      max={progress?.total || undefined}
-      value={progress?.total ? progress.done : undefined}
-      aria-label="Backup progress of {source.name}"
-    ></progress>
-  {:else if active.length}
-    <p class="line">Backup waiting to start.</p>
+  {#if dests.length}
+    <ul class="dests" aria-label="Repositories">
+      {#each dests as dest (dest.repository_id)}
+        {@const d = health?.destinations.find((x) => x.repository_id === dest.repository_id)}
+        {@const name = d?.repository_name ?? app.repoName(dest.repository_id)}
+        {@const prog = progressOf(dest.repository_id)}
+        {@const badge = d && backupStatus(d)}
+        <li>
+          <div class="row spread">
+            <span>{name}</span>
+            {#if badge}<Badge tone={badge.tone} label={badge.label} />{/if}
+          </div>
+          {#if d}
+            <div class="stats small muted">
+              <span>
+                Last backup <Time
+                  at={d.last_success_at}
+                />{#if d.last_success_bytes_processed != null}
+                  · {bytes(d.last_success_bytes_processed)} scanned{/if}
+              </span>
+              {#if d.next_due_at}
+                <span>Next <Time at={d.next_due_at} /></span>
+              {:else if d.status !== 'disabled' && !dest.cron}
+                <span>Manual only</span>
+              {/if}
+            </div>
+          {/if}
+          {#if prog?.p && prog.op.state === 'running'}
+            <progress
+              max={prog.p.total || undefined}
+              value={prog.p.total ? prog.p.done : undefined}
+              aria-label="Backup progress to {name}"
+            ></progress>
+          {/if}
+        </li>
+      {/each}
+    </ul>
   {:else}
-    <p class="line">
-      {#if status === 'unprotected'}
-        <span class="bad-text">{health?.reasons[0]?.message ?? 'Not backed up.'}</span>
-      {:else}
-        Last backed up <Time at={health?.last_success_at} />
-        {#if status === 'degraded' && attention > 0}
-          <span class="warn-text"
-            >· {attention} of {required} copies {attention === 1 ? 'needs' : 'need'} attention</span
-          >
-        {:else if health?.next_due_at}
-          · next <Time at={health.next_due_at} />
-        {/if}
-      {/if}
-    </p>
+    <p class="muted">No repositories configured.</p>
   {/if}
 
   {#if message}
@@ -81,7 +93,7 @@
     <button
       class="primary"
       onclick={run}
-      disabled={busy || source.enabled === false || !dests.length}
+      disabled={busy || source.enabled === false || !dests.some((d) => d.enabled !== false)}
       aria-label="Back up {source.name} now">Back up now</button
     >
     <a class="button" href="/browse?source={source.id}" aria-label="Browse backups of {source.name}"
@@ -105,21 +117,36 @@
     text-decoration: underline;
   }
 
-  .line {
-    margin: 0.5rem 0 0;
-    color: var(--muted);
+  .stats {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0.1rem 0.75rem;
+    margin-top: 0.2rem;
   }
 
   progress {
     margin-top: 0.4rem;
   }
 
-  .actions {
-    margin-top: 0.9rem;
+  .dests {
+    list-style: none;
+    padding: 0;
+    margin: 0.5rem 0 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: 6px;
   }
 
-  .warn-text {
-    color: var(--warn);
+  .dests li {
+    padding: 0.5rem 0.75rem;
+  }
+
+  .dests li + li {
+    border-top: 1px solid var(--border);
+  }
+
+  .actions {
+    margin-top: 0.9rem;
   }
 
   :global(.bad-text) {

@@ -22,7 +22,7 @@
   import { describeCron, describeRetention } from '../lib/format';
   import { Loader, toApiError } from '../lib/load.svelte';
   import { navigate } from '../lib/router.svelte';
-  import { COPY_STATUS, OP_STATE, STATUS, explainCategory } from '../lib/status';
+  import { backupStatus, explainCategory } from '../lib/status';
 
   let { id, query }: { id: string; query: URLSearchParams } = $props();
 
@@ -60,7 +60,6 @@
   const src = $derived(source.data?.data);
   const etag = $derived(source.data?.etag ?? null);
   const h = $derived(health.data);
-  const status = $derived(h?.status ?? 'unknown');
   const unusedRepos = $derived(
     (app.repositories.data ?? []).filter(
       (r) => !src?.destinations?.some((d) => d.repository_id === r.id),
@@ -113,16 +112,13 @@
   <div class="page-head">
     <div>
       <p class="small muted"><a href="/">Sources</a> /</p>
-      <div class="row">
-        <h1>{src.name}</h1>
-        <Badge tone={STATUS[status].tone} label={STATUS[status].label} />
-      </div>
+      <h1>{src.name}</h1>
       <p class="mono small muted paths">{src.paths.join(', ')}</p>
     </div>
     <div class="row">
       <button
         class="primary"
-        disabled={src.enabled === false || !src.destinations?.length}
+        disabled={src.enabled === false || !src.destinations?.some((d) => d.enabled !== false)}
         onclick={() => act(() => backUpNow(id))}>Back up now</button
       >
       <a class="button" href="/browse?source={id}">Browse backups</a>
@@ -139,34 +135,8 @@
   <ErrorBox error={actionError} />
 
   {#if tab === 'overview'}
-    <!-- Partial problems are explained per copy below. -->
-    {#if h && h.reasons.length && status !== 'healthy' && status !== 'degraded'}
-      <div class="notice {status === 'unprotected' ? 'bad' : 'info'}">
-        {h.reasons.map((r) => r.message).join('; ')}.
-      </div>
-    {/if}
-
-    <div class="card">
-      <dl class="facts">
-        <dt>Last backup</dt>
-        <dd><Time at={h?.last_success_at} /></dd>
-        <dt>Next backup</dt>
-        <dd>
-          {#if src.enabled === false}
-            <span class="muted">paused (source disabled)</span>
-          {:else if h?.next_due_at}
-            <Time at={h.next_due_at} />
-          {:else}
-            <span class="muted">not scheduled</span>
-          {/if}
-        </dd>
-        <dt>Schedule</dt>
-        <dd>{describeCron(src.cron)}</dd>
-      </dl>
-    </div>
-
-    <section aria-labelledby="copies">
-      <h2 id="copies">Copies</h2>
+    <section aria-labelledby="source-repositories">
+      <h2 id="source-repositories">Repositories</h2>
       {#if !src.destinations?.length}
         <div class="card empty">
           <p>No copies are configured, so nothing is being backed up.</p>
@@ -175,7 +145,7 @@
           {/if}
         </div>
       {:else}
-        <ul class="card flush copies" aria-label="Copies">
+        <ul class="card flush copies" aria-label="Repositories">
           {#each src.destinations as d (d.repository_id)}
             {@const dh = h?.destinations.find((x) => x.repository_id === d.repository_id)}
             {@const failed =
@@ -183,15 +153,18 @@
             <li>
               <div class="row spread">
                 <a href="/repositories/{d.repository_id}">{app.repoName(d.repository_id)}</a>
-                {#if d.enabled === false}
-                  <Badge tone="muted" label="Disabled" />
-                {:else if dh?.active}
-                  <Badge tone={OP_STATE[dh.active].tone} label={OP_STATE[dh.active].label} />
-                {:else if dh}
-                  <Badge tone={COPY_STATUS[dh.status].tone} label={COPY_STATUS[dh.status].label} />
+                {#if dh}
+                  {@const badge = backupStatus(dh)}
+                  <Badge tone={badge.tone} label={badge.label} />
                 {/if}
               </div>
-              <div class="small muted">Last backed up <Time at={dh?.last_success_at} /></div>
+              <div class="small muted">
+                Last backed up <Time at={dh?.last_success_at} />
+                {#if dh?.next_due_at}
+                  · Next <Time at={dh.next_due_at} />
+                {/if}
+              </div>
+              <div class="small muted">{describeCron(d.cron)}</div>
               {#if failed && !dh?.active}
                 <div class="row spread failure">
                   <span class="small">
@@ -221,7 +194,7 @@
     </section>
   {:else}
     <section aria-labelledby="general">
-      <h2 id="general">Folders and schedule</h2>
+      <h2 id="general">Source settings</h2>
       <div class="card">
         <SourceForm source={src} ifMatch={etag} onsaved={changed} />
       </div>
@@ -229,7 +202,7 @@
 
     <section aria-labelledby="dest">
       <div class="row spread">
-        <h2 id="dest">Copies</h2>
+        <h2 id="dest">Repositories</h2>
         {#if !app.readOnly && unusedRepos.length}
           <button onclick={() => (editing = 'new')}>Add destination</button>
         {:else if !app.readOnly}
@@ -244,6 +217,7 @@
             <thead>
               <tr>
                 <th>Repository</th>
+                <th>Schedule</th>
                 <th>Keeps</th>
                 <th><span class="visually-hidden">Actions</span></th>
               </tr>
@@ -255,6 +229,7 @@
                     <a href="/repositories/{d.repository_id}">{app.repoName(d.repository_id)}</a>
                     {#if d.enabled === false}<Badge tone="muted" label="Disabled" />{/if}
                   </td>
+                  <td data-label="Schedule" class="small">{describeCron(d.cron)}</td>
                   <td data-label="Keeps" class="small">{describeRetention(d.retention)}</td>
                   <td data-label="">
                     {#if !app.readOnly}

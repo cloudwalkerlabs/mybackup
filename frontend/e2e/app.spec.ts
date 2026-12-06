@@ -42,9 +42,12 @@ test('wizard: back up a folder with a new repository and run the first backup', 
   await page.getByRole('button', { name: 'Next' }).click();
 
   // Step 3: schedule and retention.
-  await page.getByLabel('Schedule').selectOption('daily');
+  await page
+    .getByRole('group', { name: 'Local disk' })
+    .getByLabel('Schedule')
+    .selectOption('daily');
   await page.getByLabel('Time of day').fill('03:15');
-  await expect(page.getByText('Daily at 03:15')).toBeVisible();
+  await expect(page.getByText('Daily at 03:15', { exact: true })).toBeVisible();
   await page.getByLabel('Daily').fill('10');
   await page.getByRole('button', { name: 'Next' }).click();
 
@@ -53,11 +56,11 @@ test('wizard: back up a folder with a new repository and run the first backup', 
   await page.getByRole('button', { name: 'Save and back up' }).click();
 
   await expect(page.getByRole('heading', { level: 1, name: 'Documents' })).toBeVisible();
-  // The repository is created, then the backup runs: the source becomes backed up.
-  await expect(page.locator('.page-head').getByText('Backed up', { exact: true })).toBeVisible({
-    timeout: 45_000,
-  });
-  await expect(page.getByRole('list', { name: 'Copies' })).toContainText('Local disk');
+  const localBackup = page
+    .getByRole('list', { name: 'Repositories', exact: true })
+    .getByRole('listitem')
+    .filter({ hasText: 'Local disk' });
+  await expect(localBackup).toContainText('Succeeded', { timeout: 45_000 });
 
   // The password value is stored by the server, not in the config file.
   const config = fs.readFileSync(path.join(dir, 'state/config.toml'), 'utf8');
@@ -66,7 +69,9 @@ test('wizard: back up a folder with a new repository and run the first backup', 
   await expectAccessible(page);
 });
 
-test('partial backup is explicit, and only the failed copy is retried', async ({ page }) => {
+test('repositories show independent schedules and outcomes, and only failures retry', async ({
+  page,
+}) => {
   // A second repository whose storage has not been set up: backups to it fail.
   await page.goto('/repositories/new');
   await page.getByLabel('Name', { exact: true }).fill('Offsite');
@@ -81,20 +86,42 @@ test('partial backup is explicit, and only the failed copy is retried', async ({
   await page.getByRole('button', { name: 'Add destination' }).click();
   const dialog = page.getByRole('dialog', { name: 'Add destination' });
   await dialog.getByLabel('Repository').selectOption({ label: 'Offsite' });
+  await dialog.getByLabel('Schedule', { exact: true }).selectOption('every6h');
   await dialog.getByRole('button', { name: 'Save' }).click();
   await expect(dialog).toBeHidden();
+  const offsite = page.getByRole('row', { name: /Offsite/ }).first();
+  await expect(offsite).toContainText('Every 6 hours');
+  const local = page.getByRole('row', { name: /Local disk/ }).first();
+  await expect(local).toContainText('Daily at 03:15');
+
+  await page.getByRole('button', { name: 'Edit destination Offsite' }).click();
+  const edit = page.getByRole('dialog', { name: 'Edit destination' });
+  await expect(edit.getByLabel('Schedule', { exact: true })).toHaveValue('every6h');
+  await edit.getByLabel('Schedule', { exact: true }).selectOption('hourly');
+  await edit.getByRole('button', { name: 'Save' }).click();
+  await expect(offsite).toContainText('Every hour');
+  await expect(local).toContainText('Daily at 03:15');
 
   await page.getByRole('button', { name: 'Back up now' }).click();
-  await expect(page.locator('.page-head').getByText('Partly backed up')).toBeVisible({
+  await page.getByRole('link', { name: 'Overview' }).click();
+  const offsiteOverview = page
+    .getByRole('list', { name: 'Repositories', exact: true })
+    .getByRole('listitem')
+    .filter({ hasText: 'Offsite' });
+  await expect(offsiteOverview.getByText('Failed', { exact: true })).toBeVisible({
     timeout: 45_000,
   });
-  await page.getByRole('link', { name: 'Overview' }).click();
   await expect(page.getByText('has not been set up yet').first()).toBeVisible();
 
   await page.goto('/');
   const card = page.getByRole('article', { name: 'Documents' });
-  await expect(card.getByText('1 of 2 copies needs attention')).toBeVisible();
-  await expect(card.getByText('Partly backed up')).toBeVisible();
+  const localBackup = card.getByRole('listitem').filter({ hasText: 'Local disk' });
+  await expect(localBackup).toContainText('Succeeded');
+  await expect(localBackup).toContainText('scanned');
+  await expect(localBackup).toContainText('Next');
+  const offsiteBackup = card.getByRole('listitem').filter({ hasText: 'Offsite' });
+  await expect(offsiteBackup).toContainText('Failed');
+  await expect(offsiteBackup).toContainText('Next');
   await expectAccessible(page);
 
   // Fix it: set up the repository, then retry only the failed copy.
@@ -114,13 +141,30 @@ test('partial backup is explicit, and only the failed copy is retried', async ({
   await page.getByRole('link', { name: 'History' }).click();
   await page.getByRole('button', { name: 'Retry failed' }).first().click();
   await expect(page.getByText('Retrying 1 failed copy.')).toBeVisible();
-  await expect(page.locator('.page-head').getByText('Backed up', { exact: true })).toBeVisible({
-    timeout: 45_000,
-  });
   // The retry run only touched the failed destination.
   const latest = page.getByRole('table').first().getByRole('row').nth(1);
   await expect(latest).toContainText('Offsite');
+  await expect(latest).toContainText('Succeeded', { timeout: 45_000 });
   await expect(latest).not.toContainText('Local disk');
+});
+
+test('wizard configures a different schedule for each selected repository', async ({ page }) => {
+  await page.goto('/sources/new');
+  await page.getByLabel('Name', { exact: true }).fill('Photos');
+  await page.getByLabel('Folders to back up').fill(data('media'));
+  await page.getByRole('button', { name: 'Next' }).click();
+  await page.getByRole('checkbox', { name: /Local disk/ }).check();
+  await page.getByRole('checkbox', { name: /Offsite/ }).check();
+  await page.getByRole('button', { name: 'Next' }).click();
+  const local = page.getByRole('group', { name: 'Local disk' });
+  const offsite = page.getByRole('group', { name: 'Offsite' });
+  await local.getByLabel('Schedule').selectOption('hourly');
+  await offsite.getByLabel('Time of day').fill('23:30');
+  await expect(local.getByText('Every hour at :00')).toBeVisible();
+  await expect(offsite.getByText('Daily at 23:30')).toBeVisible();
+  await page.getByRole('button', { name: 'Next' }).click();
+  await expect(page.getByRole('definition').filter({ hasText: 'Every hour at :00' })).toBeVisible();
+  await expect(page.getByRole('definition').filter({ hasText: 'Daily at 23:30' })).toBeVisible();
 });
 
 test('browse a snapshot, download a file and restore a selection', async ({ page }) => {

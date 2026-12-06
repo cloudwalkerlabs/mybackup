@@ -1,5 +1,7 @@
 // Schedule presets <-> five-field cron expressions. Unit tested.
 
+export const DEFAULT_BACKUP_CRON = '0 2 * * *';
+
 export type Preset = 'manual' | 'hourly' | 'every6h' | 'daily' | 'weekly' | 'custom';
 
 export interface Schedule {

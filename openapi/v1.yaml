@@ -1206,7 +1206,7 @@ paths:
     patch:
       tags:
       - sources
-      summary: Update a destination's retention, freshness or enabled flag.
+      summary: Update a destination's backup schedule, retention, freshness or enabled flag.
       operationId: update_destination
       parameters:
       - name: id
@@ -1519,6 +1519,11 @@ components:
       - repository_id
       - retention
       properties:
+        cron:
+          type:
+          - string
+          - 'null'
+          description: Five-field backup cron in the source's time zone. Omit for manual-only backups.
         enabled:
           type: boolean
         max_backup_age:
@@ -1572,12 +1577,24 @@ components:
           type:
           - string
           - 'null'
+        last_success_bytes_processed:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          description: Logical size processed by the last successful backup, in bytes.
+          minimum: 0
         max_backup_age_seconds:
           type:
           - integer
           - 'null'
           format: int64
           description: Freshness objective (`max_backup_age`), if configured.
+        next_due_at:
+          type:
+          - string
+          - 'null'
+          description: Next scheduled backup for this destination (UTC).
         reasons:
           type: array
           items:
@@ -1595,6 +1612,11 @@ components:
     DestinationPatch:
       type: object
       properties:
+        cron:
+          type:
+          - string
+          - 'null'
+          description: Send null to switch to manual-only backups.
         enabled:
           type:
           - boolean
@@ -1813,6 +1835,11 @@ components:
             - repository_id
             - retention
             properties:
+              cron:
+                type:
+                - string
+                - 'null'
+                description: Five-field backup cron in the source's time zone. Omit for manual-only backups.
               enabled:
                 type: boolean
               max_backup_age:
@@ -1869,11 +1896,6 @@ components:
             - name
             - paths
             properties:
-              cron:
-                type:
-                - string
-                - 'null'
-                description: Five-field cron expression; no schedule means manual runs only.
               destinations:
                 type: array
                 items:
@@ -1902,7 +1924,7 @@ components:
                 description: Absolute local paths to protect.
               timezone:
                 type: string
-                description: IANA time zone for `cron`.
+                description: IANA time zone for this source's backup schedules.
             additionalProperties: false
     MaintenanceAccepted:
       type: object
@@ -2079,10 +2101,6 @@ components:
       - name
       - paths
       properties:
-        cron:
-          type:
-          - string
-          - 'null'
         destinations:
           type: array
           items:
@@ -2112,7 +2130,7 @@ components:
           type:
           - string
           - 'null'
-          description: IANA time zone; defaults to `UTC`.
+          description: IANA time zone for backup schedules; defaults to `UTC`.
       additionalProperties: false
     Notice:
       type: object
@@ -3532,11 +3550,6 @@ components:
       - name
       - paths
       properties:
-        cron:
-          type:
-          - string
-          - 'null'
-          description: Five-field cron expression; no schedule means manual runs only.
         destinations:
           type: array
           items:
@@ -3565,7 +3578,7 @@ components:
           description: Absolute local paths to protect.
         timezone:
           type: string
-          description: IANA time zone for `cron`.
+          description: IANA time zone for this source's backup schedules.
       additionalProperties: false
     SourceHealth:
       type: object
@@ -3590,7 +3603,7 @@ components:
           type:
           - string
           - 'null'
-          description: Next scheduled run (UTC), if the source has a schedule.
+          description: Earliest next scheduled backup among the enabled destinations (UTC).
         reasons:
           type: array
           items:
@@ -3604,10 +3617,6 @@ components:
       type: object
       description: Partial update. Absent fields are kept; `null` clears optional fields.
       properties:
-        cron:
-          type:
-          - string
-          - 'null'
         enabled:
           type:
           - boolean

@@ -2,8 +2,10 @@
   import { onMount } from 'svelte';
   import { patch, post, type Destination, type RepositoryView, type Retention } from '../lib/api';
   import { toApiError } from '../lib/load.svelte';
+  import { DEFAULT_BACKUP_CRON } from '../lib/schedule';
   import ErrorBox from './ErrorBox.svelte';
   import RetentionEditor from './RetentionEditor.svelte';
+  import ScheduleField from './ScheduleField.svelte';
 
   let {
     sourceId,
@@ -27,6 +29,8 @@
     destination ? { ...destination.retention } : { daily: 7, weekly: 4, monthly: 6 },
   );
   // svelte-ignore state_referenced_locally
+  let cron = $state<string | null>(destination ? (destination.cron ?? null) : DEFAULT_BACKUP_CRON);
+  // svelte-ignore state_referenced_locally
   let maxAge = $state(destination?.max_backup_age ?? '');
   // svelte-ignore state_referenced_locally
   let enabled = $state(destination?.enabled ?? true);
@@ -42,7 +46,7 @@
       if (destination) {
         await patch(
           `/sources/${sourceId}/destinations/${destination.repository_id}`,
-          { retention, max_backup_age: maxAge.trim() || null, enabled },
+          { retention, cron, max_backup_age: maxAge.trim() || null, enabled },
           { ifMatch },
         );
       } else {
@@ -51,6 +55,7 @@
           {
             repository_id: repositoryId,
             retention,
+            cron,
             max_backup_age: maxAge.trim() || null,
             enabled,
           },
@@ -77,17 +82,17 @@
         </select>
       </div>
     {/if}
+    <ScheduleField id="dest-schedule" bind:cron error={error?.field('cron')} />
     <RetentionEditor id="dest-ret" bind:value={retention} />
     <div class="field">
-      <label for="dest-age">Expected backup interval <span class="hint">(optional)</span></label>
+      <label for="dest-age">Mark backup overdue after <span class="hint">(optional)</span></label>
       <input
         id="dest-age"
         bind:value={maxAge}
         placeholder="inherit from source, e.g. 30h"
         aria-invalid={!!error?.field('max_backup_age')}
       />
-      <span class="hint">The copy is reported stale when its newest backup is older than this.</span
-      >
+      <span class="hint">A backup older than this is reported as overdue.</span>
       {#if error?.field('max_backup_age')}<span class="error">{error.field('max_backup_age')}</span
         >{/if}
     </div>

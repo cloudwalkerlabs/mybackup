@@ -148,6 +148,12 @@ pub struct DestinationHealth {
     pub last_success_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_snapshot_id: Option<String>,
+    /// Logical size processed by the last successful backup, in bytes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_success_bytes_processed: Option<u64>,
+    /// Next scheduled backup for this destination (UTC).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_due_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_attempt_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -171,7 +177,7 @@ pub struct SourceHealth {
     pub name: String,
     pub status: Status,
     pub reasons: Vec<Reason>,
-    /// Next scheduled run (UTC), if the source has a schedule.
+    /// Earliest next scheduled backup among the enabled destinations (UTC).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_due_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -327,6 +333,15 @@ fn destination_health(
     if ev.active == Some(OpState::RetryWait) {
         reasons.push(reason("retrying", "a failed backup will be retried"));
     }
+    let next_due_at = if source.enabled && d.enabled {
+        d.cron
+            .as_deref()
+            .and_then(|c| Schedule::parse(c, &source.timezone).ok())
+            .and_then(|sch| sch.next_after(now))
+            .map(crate::store::ts)
+    } else {
+        None
+    };
     DestinationHealth {
         source_id: source.id,
         repository_id: d.repository_id,
@@ -340,6 +355,8 @@ fn destination_health(
         reasons,
         last_success_at: ev.last_success_at.clone(),
         last_snapshot_id: ev.last_success_snapshot.clone(),
+        last_success_bytes_processed: ev.last_success_bytes_processed,
+        next_due_at,
         last_attempt_at: ev.last_attempt_at.clone(),
         last_attempt_state: ev.last_attempt_state,
         last_error_category: ev.last_error_category.clone(),
@@ -394,13 +411,10 @@ pub fn source_health(
             Status::Unprotected
         }
     };
-    let next_due_at = s
-        .enabled
-        .then_some(s.cron.as_deref())
-        .flatten()
-        .and_then(|c| Schedule::parse(c, &s.timezone).ok())
-        .and_then(|sch| sch.next_after(now))
-        .map(crate::store::ts);
+    let next_due_at = destinations
+        .iter()
+        .filter_map(|d| d.next_due_at.clone())
+        .min();
     let last_success_at = destinations
         .iter()
         .filter_map(|d| d.last_success_at.clone())
@@ -651,6 +665,7 @@ mod tests {
         let (a, b) = (repo("a"), repo("b"));
         let dest = |r: &Repository| Destination {
             repository_id: r.id,
+            cron: None,
             enabled: true,
             retention: Retention {
                 last: Some(1),
@@ -664,7 +679,6 @@ mod tests {
             enabled: true,
             paths: vec!["/data".into()],
             exclude: vec![],
-            cron: None,
             timezone: "UTC".into(),
             max_backup_age: Some("1h".into()),
             destinations: vec![dest(&a), dest(&b)],

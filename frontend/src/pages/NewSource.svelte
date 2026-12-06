@@ -10,8 +10,9 @@
   import { describeCron, describeRetention } from '../lib/format';
   import { toApiError } from '../lib/load.svelte';
   import { navigate } from '../lib/router.svelte';
+  import { DEFAULT_BACKUP_CRON } from '../lib/schedule';
 
-  const STEPS = ['Folders', 'Destinations', 'Schedule and retention', 'Review'];
+  const STEPS = ['Folders', 'Destinations', 'Repository schedules', 'Review'];
   let step = $state(0);
   let heading: HTMLHeadingElement | undefined = $state();
 
@@ -20,9 +21,9 @@
   let exclude = $state('');
   let selected = $state<string[]>([]);
   let adding = $state(false);
-  let cron = $state<string | null>('0 2 * * *');
   let timezone = $state(Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
-  let maxAge = $state('30h');
+  let maxAge = $state('');
+  let schedules = $state<Record<string, string | null>>({});
   let retention = $state<Record<string, Retention>>({});
   let runNow = $state(true);
   let error = $state<ReturnType<typeof toApiError> | null>(null);
@@ -40,6 +41,11 @@
     retention[id] ??= { daily: 7, weekly: 4, monthly: 6 };
     return retention[id];
   }
+
+  const cronFor = (id: string) => {
+    const cron = schedules[id];
+    return cron === undefined ? DEFAULT_BACKUP_CRON : cron;
+  };
 
   async function go(to: number) {
     stepError = '';
@@ -78,12 +84,12 @@
         name: name.trim(),
         paths: lines(paths),
         exclude: lines(exclude),
-        cron,
         timezone,
         max_backup_age: maxAge.trim() || null,
         destinations: selected.map((id) => ({
           repository_id: id,
           retention: retentionFor(id),
+          cron: cronFor(id),
           enabled: true,
         })),
       });
@@ -175,26 +181,30 @@
         <button onclick={() => (adding = true)}>Add a new repository…</button>
       {/if}
     {:else if step === 2}
-      <ScheduleField id="ns-sched" bind:cron error={error?.field('cron')} />
+      {#each selected as id, i (id)}
+        <fieldset>
+          <legend>{app.repoName(id)}</legend>
+          <ScheduleField
+            id="ns-dest-{i}"
+            bind:cron={() => cronFor(id), (cron) => (schedules[id] = cron)}
+            error={error?.field(`destinations[${i}].cron`)}
+          />
+          <RetentionEditor id="ns-ret-{i}" bind:value={retention[id]!} />
+        </fieldset>
+      {/each}
       <div class="field">
         <label for="ns-tz">Time zone</label>
         <input id="ns-tz" bind:value={timezone} aria-invalid={!!error?.field('timezone')} />
         {#if error?.field('timezone')}<span class="error">{error.field('timezone')}</span>{/if}
       </div>
       <div class="field">
-        <label for="ns-age">Expected backup interval</label>
+        <label for="ns-age">Mark backups overdue after (optional)</label>
         <input id="ns-age" bind:value={maxAge} aria-invalid={!!error?.field('max_backup_age')} />
-        <span class="hint"
-          >A copy older than this is reported stale (for daily backups, 30h leaves some slack).</span
-        >
+        <span class="hint">A backup older than this is reported as overdue.</span>
         {#if error?.field('max_backup_age')}<span class="error"
             >{error.field('max_backup_age')}</span
           >{/if}
       </div>
-      {#each selected as id, i (id)}
-        <h3>Keep in {app.repoName(id)}</h3>
-        <RetentionEditor id="ns-ret-{i}" bind:value={retention[id]!} />
-      {/each}
     {:else}
       <dl class="facts">
         <dt>Name</dt>
@@ -205,13 +215,16 @@
           <dt>Exclude</dt>
           <dd class="mono">{lines(exclude).join(', ')}</dd>
         {/if}
-        <dt>Schedule</dt>
-        <dd>{describeCron(cron)} ({timezone})</dd>
+        <dt>Time zone</dt>
+        <dd>{timezone}</dd>
         <dt>Stale after</dt>
         <dd>{maxAge || 'no limit'}</dd>
         {#each selected as id (id)}
           <dt>{app.repoName(id)}</dt>
-          <dd>{describeRetention(retention[id] ?? {})}</dd>
+          <dd>
+            {describeCron(cronFor(id))} ·
+            {describeRetention(retention[id] ?? {})}
+          </dd>
         {/each}
       </dl>
       <label class="check run-now"

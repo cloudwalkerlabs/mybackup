@@ -173,10 +173,9 @@ async fn source_and_repository_crud() {
                 "name": "Documents",
                 "paths": [h.path("data/docs")],
                 "exclude": ["**/.cache/**"],
-                "cron": "0 2 * * *",
                 "timezone": "Australia/Melbourne",
                 "max_backup_age": "30h",
-                "destinations": [{"repository_id": nas, "retention": {"daily": 7}}],
+                "destinations": [{"repository_id": nas, "cron": "0 2 * * *", "retention": {"daily": 7}}],
             }),
         )
         .await;
@@ -188,18 +187,20 @@ async fn source_and_repository_crud() {
     let (s, v) = h
         .post(
             &format!("{src}/destinations"),
-            json!({"repository_id": off, "retention": {"daily": 14, "monthly": 12}}),
+            json!({"repository_id": off, "cron": "0 * * * *", "retention": {"daily": 14, "monthly": 12}}),
         )
         .await;
     assert_eq!(s, StatusCode::CREATED, "{v}");
+    assert_eq!(v["cron"], "0 * * * *");
     let (s, v) = h
         .patch(
             &format!("{src}/destinations/{off}"),
-            json!({"enabled": false, "max_backup_age": "48h"}),
+            json!({"enabled": false, "max_backup_age": "48h", "cron": null}),
         )
         .await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["enabled"], false);
+    assert!(v.get("cron").is_none());
     let (_, v) = h.get(&format!("{src}/destinations")).await;
     assert_eq!(v["items"].as_array().unwrap().len(), 2);
 
@@ -218,11 +219,10 @@ async fn source_and_repository_crud() {
         StatusCode::NO_CONTENT
     );
 
-    // Patch with null clears an optional field.
-    let (s, v) = h.patch(&src, json!({"name": "Docs", "cron": null})).await;
+    let (s, v) = h.patch(&src, json!({"name": "Docs"})).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["name"], "Docs");
-    assert!(v.get("cron").is_none());
+    assert_eq!(v["destinations"][0]["cron"], "0 2 * * *");
 
     let (_, v) = h.get(&format!("/api/v1/repositories/{nas}")).await;
     assert_eq!(v["credentials"]["password"], "ok");
@@ -278,9 +278,8 @@ async fn validation_errors_point_at_fields() {
             json!({
                 "name": "",
                 "paths": ["relative/path", h.path("repos/nas/inner")],
-                "cron": "0 0 2 * * *",
                 "timezone": "Nowhere/Special",
-                "destinations": [{"repository_id": nas, "retention": {}}],
+                "destinations": [{"repository_id": nas, "cron": "0 0 2 * * *", "retention": {}}],
             }),
         )
         .await;
@@ -292,10 +291,10 @@ async fn validation_errors_point_at_fields() {
             vec![
                 "name".into(),
                 "paths[0]".into(),
-                "cron".into(),
                 "timezone".into(),
                 "destinations[0].repository_id".into(),
                 "destinations[0].retention".into(),
+                "destinations[0].cron".into(),
             ]
         ),
         "{v:#}"

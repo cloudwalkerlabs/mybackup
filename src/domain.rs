@@ -192,6 +192,9 @@ pub struct Destination {
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub enabled: bool,
     pub retention: Retention,
+    /// Five-field backup cron in the source's time zone. Omit for manual-only backups.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cron: Option<String>,
     /// Overrides the source's `max_backup_age` for this destination.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_backup_age: Option<String>,
@@ -210,10 +213,7 @@ pub struct Source {
     /// Gitignore-style exclude globs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclude: Vec<String>,
-    /// Five-field cron expression; no schedule means manual runs only.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cron: Option<String>,
-    /// IANA time zone for `cron`.
+    /// IANA time zone for this source's backup schedules.
     #[serde(default = "default_timezone")]
     pub timezone: String,
     /// Freshness objective, e.g. `30h`. A destination older than this is stale.
@@ -400,9 +400,6 @@ pub fn validate(
                 issues.push(format!("{at}.exclude[{j}]"), "must be a non-empty glob");
             }
         }
-        if let Some(c) = &s.cron {
-            check_cron(c, &format!("{at}.cron"), issues);
-        }
         if jiff::tz::TimeZone::get(&s.timezone).is_err() {
             issues.push(format!("{at}.timezone"), "unknown IANA time zone");
         }
@@ -435,6 +432,9 @@ pub fn validate(
                     format!("{dat}.retention"),
                     "must keep at least one snapshot (delete-all is not allowed)",
                 );
+            }
+            if let Some(cron) = &d.cron {
+                check_cron(cron, &format!("{dat}.cron"), issues);
             }
             if let Some(age) = &d.max_backup_age {
                 check_positive_duration(age, &format!("{dat}.max_backup_age"), issues);
@@ -641,13 +641,13 @@ mod tests {
             enabled: true,
             paths: paths.iter().map(PathBuf::from).collect(),
             exclude: vec![],
-            cron: Some("0 2 * * *".into()),
             timezone: "Australia/Melbourne".into(),
             max_backup_age: Some("30h".into()),
             destinations: repos
                 .iter()
                 .map(|r| Destination {
                     repository_id: r.id,
+                    cron: Some("0 2 * * *".into()),
                     enabled: true,
                     retention: Retention {
                         daily: Some(7),
@@ -694,6 +694,7 @@ mod tests {
         };
         s.destinations.push(Destination {
             repository_id: Uuid::new_v4(),
+            cron: None,
             enabled: true,
             retention: Retention {
                 last: Some(1),
@@ -763,7 +764,7 @@ mod tests {
         r.maintenance_overlap = true;
         r.timezone = "Nowhere/Land".into();
         let mut s = source("Apps", &["/data"], &[&r]);
-        s.cron = Some("61 * * * *".into());
+        s.destinations[0].cron = Some("61 * * * *".into());
         s.timezone = "Mars/Olympus".into();
         s.max_backup_age = Some("soon".into());
         let got = issues(&[r], &[s]);
@@ -775,9 +776,9 @@ mod tests {
                 "repositories[0].timezone",
                 "repositories[0].keep_delete",
                 "repositories[0].maintenance_overlap",
-                "sources[0].cron",
                 "sources[0].timezone",
                 "sources[0].max_backup_age",
+                "sources[0].destinations[0].cron",
             ],
             "{got:#?}"
         );

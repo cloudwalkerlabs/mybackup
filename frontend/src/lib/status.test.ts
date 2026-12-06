@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Operation } from './api';
-import { STATUS, explainCategory, waitReason } from './status';
+import { REPO_STATUS, explainCategory, waitReason } from './status';
 
 const op = (o: Partial<Operation>): Operation => ({
   id: crypto.randomUUID(),
@@ -17,8 +17,8 @@ const op = (o: Partial<Operation>): Operation => ({
 const name = (id: string) => (id === 'r1' ? 'NAS' : id);
 
 describe('status vocabulary', () => {
-  it('only healthy is shown as ok', () => {
-    for (const [k, v] of Object.entries(STATUS)) expect(v.tone === 'ok').toBe(k === 'healthy');
+  it('only healthy repository storage is shown as ok', () => {
+    for (const [k, v] of Object.entries(REPO_STATUS)) expect(v.tone === 'ok').toBe(k === 'healthy');
   });
   it('explains categories in words', () => {
     expect(explainCategory('credentials')).toMatch(/password/);
