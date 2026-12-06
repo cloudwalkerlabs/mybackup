@@ -55,6 +55,7 @@ paths:
         Server-sent events: `operation` (state changes, full operation), `run` (full run),
         `progress` (`{operation_id, progress}` about once per second while running) and
         `resync` (events were missed: refetch). Best effort; REST state is authoritative.
+        Backup progress events can include the source files currently being read.
       operationId: events
       responses:
         '200':
@@ -1483,6 +1484,28 @@ components:
       - local
       - s3
       - rest
+    BackupProgress:
+      type: object
+      description: Logical source bytes accounted for by the backup archiver, including unchanged files.
+      required:
+      - bytes_processed
+      properties:
+        bytes_processed:
+          type: integer
+          format: int64
+          minimum: 0
+        bytes_total:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          description: Estimated source size. Omitted until the parallel size scan finishes.
+          minimum: 0
+        current_files:
+          type: array
+          items:
+            type: string
+          description: A sample of up to three open source files, included only in live progress events.
     CheckRequest:
       type: object
       properties:
@@ -2654,6 +2677,10 @@ components:
       - uploaded_bytes
       - item_errors
       properties:
+        backup:
+          oneOf:
+          - $ref: '#/components/schemas/BackupProgress'
+          - type: 'null'
         done:
           type: integer
           format: int64

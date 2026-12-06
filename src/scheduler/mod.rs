@@ -32,7 +32,8 @@ use crate::engine::{CancelToken, OpContext, ProgressHandle};
 use crate::events::EventBus;
 use crate::metrics::Counters;
 use crate::ops::{
-    ForgetParams, OpError, OpKind, OpParams, OpState, Operation, Progress, RunState, category,
+    BackupProgress, ForgetParams, OpError, OpKind, OpParams, OpState, Operation, Progress,
+    RunState, category,
 };
 use crate::store::{
     self, Enqueued, Finish, NewOp, RepoSchedule, RepositoryIdentity, Store, StoreError,
@@ -178,6 +179,11 @@ fn progress_of(h: &ProgressHandle) -> Progress {
         done: p.done,
         uploaded_bytes: p.uploaded_bytes,
         item_errors: p.item_errors,
+        backup: p.backup.map(|backup| BackupProgress {
+            bytes_processed: p.done,
+            bytes_total: backup.bytes_total,
+            current_files: backup.current_files,
+        }),
     }
 }
 
@@ -888,15 +894,21 @@ impl Scheduler {
                     return r.unwrap_or_else(|_| Err(JobFailure::new(category::PANICKED, "worker thread ended")));
                 }
                 _ = tick.tick() => {
-                    let p = progress_of(progress);
-                    if last_sent.as_ref() != Some(&p) && p != Progress::default() {
+                    let mut p = progress_of(progress);
+                    // Repeat backup progress so subscribers joining during a slow read get it too.
+                    if p.backup.is_some() || (last_sent.as_ref() != Some(&p) && p != Progress::default()) {
                         self.0.events.publish("progress", serde_json::json!({
                             "operation_id": op_id, "progress": &p,
                         }));
-                        last_sent = Some(p.clone());
+                        if p.backup.is_none() {
+                            last_sent = Some(p.clone());
+                        }
                     }
                     if last_persist.elapsed() >= PROGRESS_PERSIST_EVERY {
                         last_persist = Instant::now();
+                        if let Some(backup) = &mut p.backup {
+                            backup.current_files.clear();
+                        }
                         if let Err(e) = self.0.store.heartbeat(op_id, &p).await {
                             tracing::warn!(error = %e, "persisting progress failed");
                         }

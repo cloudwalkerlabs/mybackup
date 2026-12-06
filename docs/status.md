@@ -160,7 +160,7 @@ tested ✅. Decisions: [ADR 0009](adr/0009-web-frontend.md), [ADR 0011](adr/0011
 |---|---|---|
 | Embedded single binary | ✅ `build.rs` embeds `frontend/dist`; placeholder without a built UI; `BACKUP_MANAGER_REQUIRE_UI=1` in CI | `tests/web.rs`, CI musl smoke |
 | Served securely | ✅ same auth as the API (browser Basic prompt), strict CSP without inline code, JSON 404s kept for API paths | `ui_is_served_behind_auth_with_a_strict_csp`, e2e CSP check |
-| Sources (default page) | ✅ compact repository rows with latest outcome, last success, scanned size, next backup and active progress | `repositories show independent schedules and outcomes…` |
+| Sources (default page) | ✅ compact repository rows with latest outcome, last success, scanned size, next backup and live percentage, source bytes and current files | `repositories show independent schedules and outcomes…` |
 | Source detail | ✅ Overview with repository schedules and results, History with recent runs and failed-copy retries, Settings with source and repository controls | same |
 | New source wizard | ✅ folders → repositories (create inline, incl. password entry) → a schedule and retention policy for each repository → review → save and first backup | `wizard: back up a folder…` |
 | Secrets without a shell | ✅ `{"value": …}` stored 0600 under `<state>/secrets/`, never returned | `repository_secrets_given_as_values_are_stored_privately` |
