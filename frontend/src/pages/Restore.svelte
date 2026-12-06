@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from '../components/Icon.svelte';
   import { tick } from 'svelte';
   import Badge from '../components/Badge.svelte';
   import ErrorBox from '../components/ErrorBox.svelte';
@@ -153,7 +154,9 @@
         >
       </fieldset>
       <div class="form-actions">
-        <button type="submit" class="primary" disabled={busy}>Review</button>
+        <button type="submit" class="primary" disabled={busy}
+          >Review<Icon name="arrow-right" /></button
+        >
       </div>
     </form>
   {:else if step === 'preview' && preview}
@@ -202,9 +205,9 @@
     {/if}
     <div class="form-actions">
       <button class="primary" disabled={busy || !preview.can_restore} onclick={start}
-        >Restore {count(preview.files, 'file')}</button
+        ><Icon name="history" />Restore {count(preview.files, 'file')}</button
       >
-      <button onclick={() => show('options')}>Back</button>
+      <button onclick={() => show('options')}><Icon name="arrow-left" />Back</button>
     </div>
   {:else if step === 'running' && op}
     <h2 tabindex="-1" bind:this={heading}>
@@ -245,10 +248,10 @@
     <div class="form-actions">
       {#if isActive(op.state) && op.state !== 'cancel_requested'}
         <button onclick={() => cancelOperation(op!.id).then(() => live.bump())}
-          >Cancel restore</button
+          ><Icon name="x" />Cancel restore</button
         >
       {/if}
-      <a class="button" href="/activity">View in Activity</a>
+      <a class="button" href="/activity"><Icon name="activity" />View in Activity</a>
     </div>
   {:else}
     <Loading />

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from './Icon.svelte';
   import type { Run } from '../lib/api';
   import { backUpNow, cancelRun } from '../lib/actions';
   import { app } from '../lib/app.svelte';
@@ -79,7 +80,7 @@
               <div class="row">
                 {#if run.destinations.some((d) => isActive(d.state))}
                   <button onclick={() => act(() => cancelRun(run.id), 'Cancellation requested.')}
-                    >Cancel</button
+                    ><Icon name="x" />Cancel</button
                   >
                 {:else if failed.length}
                   <button
@@ -87,7 +88,7 @@
                       act(
                         () => backUpNow(sourceId, failed),
                         `Retrying ${failed.length} failed cop${failed.length === 1 ? 'y' : 'ies'}.`,
-                      )}>Retry failed</button
+                      )}><Icon name="rotate-ccw" />Retry failed</button
                   >
                 {/if}
               </div>

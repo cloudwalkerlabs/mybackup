@@ -1,9 +1,11 @@
 <script lang="ts">
+  import Icon from '../components/Icon.svelte';
   import Badge from '../components/Badge.svelte';
   import ErrorBox from '../components/ErrorBox.svelte';
   import Loading from '../components/Loading.svelte';
   import Time from '../components/Time.svelte';
   import { app } from '../lib/app.svelte';
+  import { BACKEND_ICON } from '../lib/icons';
   import { BACKEND_LABEL, REPO_STATUS } from '../lib/status';
 
   $effect(() => {
@@ -17,7 +19,9 @@
 
 <div class="page-head">
   <h1>Repositories</h1>
-  {#if !app.readOnly}<a class="button primary" href="/repositories/new">Add repository</a>{/if}
+  {#if !app.readOnly}<a class="button primary" href="/repositories/new"
+      ><Icon name="plus" />Add repository</a
+    >{/if}
 </div>
 <p class="muted">Where copies are stored. A repository can hold copies of several sources.</p>
 
@@ -27,9 +31,12 @@
   <Loading />
 {:else if app.repositories.data.length === 0}
   <div class="card empty">
+    <Icon name="database" />
     <h2>No repositories yet</h2>
     <p>Add a local directory, S3-compatible bucket or Restic REST server to keep backups in.</p>
-    {#if !app.readOnly}<a class="button primary" href="/repositories/new">Add repository</a>{/if}
+    {#if !app.readOnly}<a class="button primary" href="/repositories/new"
+        ><Icon name="plus" />Add repository</a
+      >{/if}
   </div>
 {:else}
   <div class="card flush">
@@ -58,7 +65,9 @@
               {/if}
             </td>
             <td data-label="Storage">
-              <span class="small">{BACKEND_LABEL[r.backend].short}</span>
+              <span class="small"
+                ><Icon name={BACKEND_ICON[r.backend]} /> {BACKEND_LABEL[r.backend].short}</span
+              >
               <div class="mono small muted">{r.location}</div>
             </td>
             <td data-label="Used by">

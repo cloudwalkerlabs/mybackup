@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from '../components/Icon.svelte';
   import Badge from '../components/Badge.svelte';
   import Confirm from '../components/Confirm.svelte';
   import DestinationBackupButton from '../components/DestinationBackupButton.svelte';
@@ -115,7 +116,7 @@
       <h1>{src.name}</h1>
       <p class="mono small muted paths">{src.paths.join(', ')}</p>
     </div>
-    <a class="button" href="/browse?source={id}">Browse backups</a>
+    <a class="button" href="/browse?source={id}"><Icon name="folder-open" />Browse backups</a>
   </div>
 
   <nav class="tabs" aria-label="Source sections">
@@ -132,9 +133,10 @@
       <h2 id="source-repositories">Repositories</h2>
       {#if !src.destinations?.length}
         <div class="card empty">
+          <Icon name="database" />
           <p>No copies are configured, so nothing is being backed up.</p>
           {#if !app.readOnly}
-            <a class="button" href={tabHref('settings')}>Add a copy</a>
+            <a class="button" href={tabHref('settings')}><Icon name="plus" />Add a copy</a>
           {/if}
         </div>
       {:else}
@@ -200,13 +202,18 @@
       <div class="row spread">
         <h2 id="dest">Repositories</h2>
         {#if !app.readOnly && unusedRepos.length}
-          <button onclick={() => (editing = 'new')}>Add destination</button>
+          <button onclick={() => (editing = 'new')}><Icon name="plus" />Add destination</button>
         {:else if !app.readOnly}
-          <a class="button" href="/repositories/new?for={id}">Add a repository</a>
+          <a class="button" href="/repositories/new?for={id}"
+            ><Icon name="plus" />Add a repository</a
+          >
         {/if}
       </div>
       {#if !src.destinations?.length}
-        <div class="card empty"><p>No copies yet.</p></div>
+        <div class="card empty">
+          <Icon name="database" />
+          <p>No copies yet.</p>
+        </div>
       {:else}
         <div class="card flush">
           <table class="responsive">
@@ -232,7 +239,8 @@
                       <div class="row">
                         <button
                           onclick={() => (editing = d)}
-                          aria-label="Edit destination {app.repoName(d.repository_id)}">Edit</button
+                          aria-label="Edit destination {app.repoName(d.repository_id)}"
+                          ><Icon name="pencil" />Edit</button
                         >
                         <button
                           class="danger"
@@ -241,7 +249,7 @@
                             removeDestOpen = true;
                           }}
                           aria-label="Remove destination {app.repoName(d.repository_id)}"
-                          >Remove</button
+                          ><Icon name="trash" />Remove</button
                         >
                       </div>
                     {/if}
@@ -275,7 +283,9 @@
             Removing this source stops its backups. Snapshots already stored in the repositories are
             kept and stay browsable from the repository pages.
           </p>
-          <button class="danger" onclick={() => (confirmDelete = true)}>Remove source…</button>
+          <button class="danger" onclick={() => (confirmDelete = true)}
+            ><Icon name="trash" />Remove source…</button
+          >
         </div>
       </section>
     {/if}

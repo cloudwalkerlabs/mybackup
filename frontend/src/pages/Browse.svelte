@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from '../components/Icon.svelte';
   import Badge from '../components/Badge.svelte';
   import ErrorBox from '../components/ErrorBox.svelte';
   import Loading from '../components/Loading.svelte';
@@ -212,12 +213,14 @@
     <div class="row">
       {#if selectedTokens.length}
         <a class="button primary" href={restoreHref(selectedTokens)}
-          >Restore {count(selectedTokens.length, 'selected item')}</a
+          ><Icon name="history" />Restore {count(selectedTokens.length, 'selected item')}</a
         >
         <button onclick={() => (selected = {})}>Clear selection</button>
       {:else}
         <a class="button" href={restoreHref(directory && path.length > 1 ? [directory.token] : [])}
-          >{path.length > 1 ? 'Restore this folder' : 'Restore whole snapshot'}</a
+          ><Icon name="history" />{path.length > 1
+            ? 'Restore this folder'
+            : 'Restore whole snapshot'}</a
         >
       {/if}
     </div>
@@ -245,7 +248,7 @@
                 href="/browse?{new URLSearchParams({
                   ...Object.fromEntries(query),
                   dir: path[path.length - 2]!.token,
-                })}">↑ Parent folder</a
+                })}"><Icon name="corner-left-up" class="entry" />Parent folder</a
               >
             </td>
             <td data-label=""></td>
@@ -269,13 +272,13 @@
                   href="/browse?{new URLSearchParams({
                     ...Object.fromEntries(query),
                     dir: e.token,
-                  })}"><span aria-hidden="true">📁</span> {e.name}/</a
+                  })}"><Icon name="folder" class="entry dir" />{e.name}/</a
                 >
               {:else if e.type === 'symlink'}
-                <span><span aria-hidden="true">↪</span> {e.name}</span>
+                <span><Icon name="corner-down-right" class="entry" />{e.name}</span>
                 <span class="small muted">→ {e.link_target}</span>
               {:else}
-                <span>{e.name}</span>
+                <span><Icon name="file" class="entry" />{e.name}</span>
                 {#if e.type === 'other'}<span class="small muted">(special file)</span>{/if}
               {/if}
               {#if e.utf8 === false}
@@ -294,7 +297,7 @@
                   class="button"
                   href={fileUrl(repoId!, snapshotId!, e.token)}
                   download
-                  aria-label="Download {e.name}">Download</a
+                  aria-label="Download {e.name}"><Icon name="download" />Download</a
                 >
               {/if}
             </td>
@@ -353,6 +356,15 @@
 
   .tree .name {
     overflow-wrap: anywhere;
+  }
+
+  .tree :global(.entry) {
+    margin-right: 0.4rem;
+    color: var(--muted);
+  }
+
+  .tree :global(.entry.dir) {
+    color: var(--accent);
   }
 
   .more {

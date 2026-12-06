@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from '../components/Icon.svelte';
   import Badge from '../components/Badge.svelte';
   import ErrorBox from '../components/ErrorBox.svelte';
   import Loading from '../components/Loading.svelte';
@@ -8,6 +9,7 @@
   import { app } from '../lib/app.svelte';
   import { live } from '../lib/events.svelte';
   import { bytes, count } from '../lib/format';
+  import { KIND_ICON } from '../lib/icons';
   import { Loader, toApiError } from '../lib/load.svelte';
   import { router } from '../lib/router.svelte';
   import {
@@ -146,7 +148,7 @@
       {@const p = live.progress[op.id] ?? op.progress}
       <li class="card">
         <div class="row spread">
-          <h2 class="op-title">{title(op)}</h2>
+          <h2 class="op-title"><Icon name={KIND_ICON[op.kind]} />{title(op)}</h2>
           <Badge tone={OP_STATE[op.state].tone} label={OP_STATE[op.state].label} />
         </div>
         <p class="small muted">
@@ -183,14 +185,14 @@
         <div class="row">
           {#if isActive(op.state) && op.state !== 'cancel_requested'}
             <button onclick={() => act(() => cancelOperation(op.id), 'Cancellation requested.')}
-              >Cancel</button
+              ><Icon name="x" />Cancel</button
             >
           {/if}
           {#if op.kind === 'backup' && op.source_id && ['failed', 'interrupted'].includes(op.state)}
             <button
               onclick={() =>
                 act(() => backUpNow(op.source_id!, [op.repository_id]), 'Backup queued again.')}
-              >Retry</button
+              ><Icon name="rotate-ccw" />Retry</button
             >
           {/if}
           {#if op.source_id}<a href="/sources/{op.source_id}">Source</a>{/if}
@@ -238,8 +240,15 @@
   }
 
   .op-title {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
     font-size: 1rem;
     margin: 0;
+  }
+
+  .op-title :global(.icon) {
+    color: var(--muted);
   }
 
   .explain {

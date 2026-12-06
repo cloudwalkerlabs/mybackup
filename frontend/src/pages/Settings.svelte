@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from '../components/Icon.svelte';
   import ErrorBox from '../components/ErrorBox.svelte';
   import Loading from '../components/Loading.svelte';
   import Time from '../components/Time.svelte';
@@ -100,7 +101,7 @@
         it directly, reload it here (or send the server <code>SIGHUP</code>). An invalid file is
         rejected and the current configuration stays active.
       </p>
-      <button onclick={reload}>Reload configuration</button>
+      <button onclick={reload}><Icon name="refresh-cw" />Reload configuration</button>
       {#if reloadMsg}<p class="notice info small" role="status">{reloadMsg}</p>{/if}
       <ErrorBox error={reloadError} title="The configuration file was rejected." />
     </section>

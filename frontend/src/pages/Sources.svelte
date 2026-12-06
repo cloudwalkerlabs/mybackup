@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from '../components/Icon.svelte';
   import ErrorBox from '../components/ErrorBox.svelte';
   import Loading from '../components/Loading.svelte';
   import SourceCard from '../components/SourceCard.svelte';
@@ -30,7 +31,7 @@
 <div class="page-head">
   <h1>Sources</h1>
   {#if !app.readOnly}
-    <a class="button primary" href="/sources/new">Back up a folder</a>
+    <a class="button primary" href="/sources/new"><Icon name="plus" />Back up a folder</a>
   {/if}
 </div>
 
@@ -46,12 +47,15 @@
   <Loading />
 {:else if sources.data.length === 0}
   <div class="card empty">
+    <Icon name="folder" />
     <h2>Nothing is backed up yet</h2>
     <p>
       Choose folders on this server and where to keep copies of them. You can keep several copies,
       for example one on a local disk and one offsite.
     </p>
-    {#if !app.readOnly}<a class="button primary" href="/sources/new">Back up a folder</a>{/if}
+    {#if !app.readOnly}<a class="button primary" href="/sources/new"
+        ><Icon name="plus" />Back up a folder</a
+      >{/if}
   </div>
 {:else}
   <div class="grid">
