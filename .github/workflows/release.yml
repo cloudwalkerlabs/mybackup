@@ -185,6 +185,7 @@ jobs:
           # latest only for stable releases (auto); pre-releases get only their exact version.
           flavor: latest=auto
           tags: |
+            type=ref,event=tag
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}},enable=${{ !startsWith(github.ref_name, 'v0.') }}
