@@ -3,10 +3,12 @@ name: release
 # Tags `v<Cargo.toml version>` publish: static musl binaries, checksums, an SBOM and build
 # provenance as a GitHub release, and a multi-arch image (linux/amd64, linux/arm64) to
 # ghcr.io/<owner>/<repo>. Versions with a pre-release suffix (v0.2.0-rc.1) are published as
-# pre-releases and never tagged `latest`. Pull requests that change the release pipeline
-# run everything except publishing (dry run). See docs/releasing.md.
+# pre-releases and never tagged `latest`. Pushes to `master` build and publish the same
+# multi-arch image tagged `master` (skipping the GitHub release). Pull requests that change
+# the release pipeline run everything except publishing (dry run). See docs/releasing.md.
 on:
   push:
+    branches: [master]
     tags: ["v*"]
   pull_request:
     paths:
@@ -21,7 +23,7 @@ permissions:
 
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.ref == 'refs/heads/master' || github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -31,24 +33,39 @@ jobs:
   meta:
     runs-on: ubuntu-24.04
     outputs:
+      mode: ${{ steps.v.outputs.mode }}
       version: ${{ steps.v.outputs.version }}
+      image_tag: ${{ steps.v.outputs.image_tag }}
       prerelease: ${{ steps.v.outputs.prerelease }}
       publish: ${{ steps.v.outputs.publish }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: v
-        name: Version from Cargo.toml (must match the tag)
+        name: Determine release mode and version from Cargo.toml
         run: |
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          mode=dry-run
           publish=false
+          image_tag=$version
           if [[ $GITHUB_REF == refs/tags/v* ]]; then
             [[ $GITHUB_REF_NAME == "v$version" ]] ||
               { echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version $version"; exit 1; }
+            mode=release
             publish=true
+          elif [[ $GITHUB_REF == refs/heads/master ]]; then
+            mode=master
+            publish=true
+            image_tag=master
           fi
           prerelease=false; [[ $version == *-* ]] && prerelease=true
-          echo "version=$version prerelease=$prerelease publish=$publish"
-          { echo "version=$version"; echo "prerelease=$prerelease"; echo "publish=$publish"; } >>"$GITHUB_OUTPUT"
+          echo "mode=$mode version=$version image_tag=$image_tag prerelease=$prerelease publish=$publish"
+          {
+            echo "mode=$mode"
+            echo "version=$version"
+            echo "image_tag=$image_tag"
+            echo "prerelease=$prerelease"
+            echo "publish=$publish"
+          } >>"$GITHUB_OUTPUT"
 
   frontend:
     runs-on: ubuntu-24.04
@@ -86,6 +103,7 @@ jobs:
       packages: write
     env:
       VERSION: ${{ needs.meta.outputs.version }}
+      IMAGE_VERSION: ${{ needs.meta.outputs.image_tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install pinned toolchain and musl tools
@@ -96,7 +114,11 @@ jobs:
         with:
           name: frontend-dist
           path: frontend/dist
-      # Release builds start from a clean target directory (no cache).
+      # Shares the per-target Rust dependency cache with CI's musl jobs.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: musl-${{ matrix.target }}
+          cache-on-failure: true
       - name: Build static binary with the embedded UI
         run: BACKUP_MANAGER_REQUIRE_UI=1 cargo build --release --locked --target ${{ matrix.target }}
       - name: Verify static linkage, version and engine
@@ -117,8 +139,10 @@ jobs:
           platforms: linux/${{ matrix.arch }}
           load: true
           tags: backup-manager:candidate
+          cache-from: type=gha,scope=${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
           build-args: |
-            VERSION=${{ env.VERSION }}
+            VERSION=${{ env.IMAGE_VERSION }}
             REVISION=${{ github.sha }}
       - name: Fresh deployment smoke test (compose, backup, restore, health, Prometheus)
         run: scripts/deploy-smoke.sh backup-manager:candidate
@@ -135,8 +159,9 @@ jobs:
         with:
           context: .
           platforms: linux/${{ matrix.arch }}
+          cache-from: type=gha,scope=${{ matrix.arch }}
           build-args: |
-            VERSION=${{ env.VERSION }}
+            VERSION=${{ env.IMAGE_VERSION }}
             REVISION=${{ github.sha }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
@@ -182,13 +207,14 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.IMAGE }}
-          # latest only for stable releases (auto); pre-releases get only their exact version.
-          flavor: latest=auto
+          # latest only for stable releases (auto); pre-releases and master never get latest.
+          flavor: latest=${{ needs.meta.outputs.mode == 'release' && 'auto' || 'false' }}
           tags: |
-            type=ref,event=tag
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}},enable=${{ !startsWith(github.ref_name, 'v0.') }}
+            type=raw,value=master,enable=${{ needs.meta.outputs.mode == 'master' }}
+            type=ref,event=tag,enable=${{ needs.meta.outputs.mode == 'release' }}
+            type=semver,pattern={{version}},enable=${{ needs.meta.outputs.mode == 'release' }}
+            type=semver,pattern={{major}}.{{minor}},enable=${{ needs.meta.outputs.mode == 'release' }}
+            type=semver,pattern={{major}},enable=${{ needs.meta.outputs.mode == 'release' && !startsWith(github.ref_name, 'v0.') }}
       - name: Create and verify the manifest list
         id: manifest
         run: |
@@ -196,7 +222,7 @@ jobs:
           tags=$(jq -r '.tags[] | "-t " + .' <<<"$DOCKER_METADATA_OUTPUT_JSON")
           # shellcheck disable=SC2086
           docker buildx imagetools create $tags $refs
-          ref="$IMAGE:${{ needs.meta.outputs.version }}"
+          ref="$IMAGE:${{ needs.meta.outputs.image_tag }}"
           docker buildx imagetools inspect "$ref"
           platforms=$(docker buildx imagetools inspect --raw "$ref" |
             jq -r '[.manifests[].platform | .os + "/" + .architecture] | sort | join(",")')
@@ -215,6 +241,7 @@ jobs:
   verify:
     name: verify published ${{ matrix.arch }}
     needs: [meta, image]
+    if: needs.meta.outputs.mode == 'release'
     strategy:
       matrix:
         include:
@@ -243,6 +270,7 @@ jobs:
   release:
     name: GitHub release
     needs: [meta, build, verify]
+    if: needs.meta.outputs.mode == 'release'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
