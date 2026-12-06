@@ -19,7 +19,12 @@ for (const url of pages) {
 test('mobile: source card actions and copy table are usable', async ({ page }) => {
   await page.goto('/');
   const card = page.getByRole('article', { name: 'Documents' });
-  await expect(card.getByRole('button', { name: 'Back up Documents now' })).toBeVisible();
+  await expect(
+    card.getByRole('button', { name: 'Back up now for Documents to Local disk' }),
+  ).toBeVisible();
+  await expect(
+    card.getByRole('button', { name: 'Back up now for Documents to Offsite' }),
+  ).toBeVisible();
   await openSettings(page, 'Documents');
   // The copies table collapses into labelled rows.
   await expect(

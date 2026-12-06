@@ -1,12 +1,11 @@
 <script lang="ts">
   import type { Operation, Source, SourceHealth } from '../lib/api';
-  import { backUpNow } from '../lib/actions';
   import { app } from '../lib/app.svelte';
   import { live } from '../lib/events.svelte';
   import { bytes } from '../lib/format';
-  import { toApiError } from '../lib/load.svelte';
   import { backupStatus } from '../lib/status';
   import Badge from './Badge.svelte';
+  import DestinationBackupButton from './DestinationBackupButton.svelte';
   import Time from './Time.svelte';
 
   let {
@@ -15,25 +14,7 @@
     active,
   }: { source: Source; health: SourceHealth | undefined; active: Operation[] } = $props();
 
-  let message = $state('');
-  let failed = $state(false);
-  let busy = $state(false);
-
   const dests = $derived(source.destinations ?? []);
-
-  async function run() {
-    busy = true;
-    try {
-      message = await backUpNow(source.id);
-      failed = false;
-      live.bump();
-    } catch (e) {
-      message = toApiError(e).message;
-      failed = true;
-    } finally {
-      busy = false;
-    }
-  }
 
   const progressOf = (repo: string) => {
     const op = active.find((o) => o.repository_id === repo && o.state === 'running');
@@ -80,6 +61,13 @@
               {/if}
             </div>
           {/if}
+          <DestinationBackupButton
+            sourceId={source.id}
+            sourceName={source.name}
+            repositoryId={dest.repository_id}
+            repositoryName={name}
+            disabled={source.enabled === false || dest.enabled === false}
+          />
           {#if prog}
             <div class="backup-progress">
               <div class="row spread small">
@@ -119,17 +107,7 @@
     <p class="muted">No repositories configured.</p>
   {/if}
 
-  {#if message}
-    <p class="small" class:bad-text={failed} role="status">{message}</p>
-  {/if}
-
   <div class="row actions">
-    <button
-      class="primary"
-      onclick={run}
-      disabled={busy || source.enabled === false || !dests.some((d) => d.enabled !== false)}
-      aria-label="Back up {source.name} now">Back up now</button
-    >
     <a class="button" href="/browse?source={source.id}" aria-label="Browse backups of {source.name}"
       >Browse backups</a
     >
@@ -210,9 +188,5 @@
 
   .actions {
     margin-top: 0.9rem;
-  }
-
-  :global(.bad-text) {
-    color: var(--bad);
   }
 </style>

@@ -69,7 +69,7 @@ test('wizard: back up a folder with a new repository and run the first backup', 
   await expectAccessible(page);
 });
 
-test('repositories show independent schedules and outcomes, and only failures retry', async ({
+test('repositories show independent schedules and outcomes, and manual backups target one copy', async ({
   page,
 }) => {
   // A second repository whose storage has not been set up: backups to it fail.
@@ -80,6 +80,7 @@ test('repositories show independent schedules and outcomes, and only failures re
   await page.getByLabel('Repository password', { exact: true }).fill('repo-secret-2');
   await page.getByRole('button', { name: 'Add repository' }).click();
   await expect(page.getByRole('heading', { level: 1, name: 'Offsite' })).toBeVisible();
+  const offsiteId = new URL(page.url()).pathname.split('/').at(-1);
 
   await page.goto('/');
   await openSettings(page, 'Documents');
@@ -102,8 +103,31 @@ test('repositories show independent schedules and outcomes, and only failures re
   await expect(offsite).toContainText('Every hour');
   await expect(local).toContainText('Daily at 03:15');
 
-  await page.getByRole('button', { name: 'Back up now' }).click();
-  await page.getByRole('link', { name: 'Overview' }).click();
+  const trigger = async (label: string) => {
+    const [response] = await Promise.all([
+      page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/runs')),
+      page.getByRole('button', { name: label, exact: true }).click(),
+    ]);
+    expect(response.status()).toBe(202);
+    return (await response.json()).run.destinations;
+  };
+
+  await page.goto('/');
+  const card = page.getByRole('article', { name: 'Documents' });
+  const localBackup = card.getByRole('listitem').filter({ hasText: 'Local disk' });
+  const offsiteBackup = card.getByRole('listitem').filter({ hasText: 'Offsite' });
+  const offsiteRun = await trigger('Back up now for Documents to Offsite');
+  expect(offsiteRun).toEqual([expect.objectContaining({ repository_id: offsiteId })]);
+  await expect(offsiteBackup.getByRole('status')).toHaveText('Backup queued.');
+  await expect(localBackup.getByRole('status')).toHaveCount(0);
+  await expect(offsiteBackup).toContainText('Failed');
+  await expect(localBackup).toContainText('Succeeded');
+  await expect(localBackup).toContainText('scanned');
+  await expect(localBackup).toContainText('Next');
+  await expect(offsiteBackup).toContainText('Next');
+  await expectAccessible(page);
+
+  await card.getByRole('link', { name: 'Documents', exact: true }).click();
   const offsiteOverview = page
     .getByRole('list', { name: 'Repositories', exact: true })
     .getByRole('listitem')
@@ -112,17 +136,13 @@ test('repositories show independent schedules and outcomes, and only failures re
     timeout: 45_000,
   });
   await expect(page.getByText('has not been set up yet').first()).toBeVisible();
-
-  await page.goto('/');
-  const card = page.getByRole('article', { name: 'Documents' });
-  const localBackup = card.getByRole('listitem').filter({ hasText: 'Local disk' });
-  await expect(localBackup).toContainText('Succeeded');
-  await expect(localBackup).toContainText('scanned');
-  await expect(localBackup).toContainText('Next');
-  const offsiteBackup = card.getByRole('listitem').filter({ hasText: 'Offsite' });
-  await expect(offsiteBackup).toContainText('Failed');
-  await expect(offsiteBackup).toContainText('Next');
-  await expectAccessible(page);
+  const localHref = await page
+    .getByRole('link', { name: 'Local disk', exact: true })
+    .getAttribute('href');
+  const localRun = await trigger('Back up now for Documents to Local disk');
+  expect(localRun).toEqual([
+    expect.objectContaining({ repository_id: localHref?.split('/').at(-1) }),
+  ]);
 
   // Fix it: set up the repository, then retry only the failed copy.
   await page.getByRole('link', { name: 'Repositories' }).click();
