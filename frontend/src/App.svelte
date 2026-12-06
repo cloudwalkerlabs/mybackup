@@ -189,5 +189,10 @@
       order: 3;
       flex-basis: 100%;
     }
+
+    /* Keep all four sections visible on phones instead of scrolling the last one away. */
+    nav :global(.icon) {
+      display: none;
+    }
   }
 </style>
