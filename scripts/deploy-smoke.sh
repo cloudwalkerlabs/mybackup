@@ -125,7 +125,7 @@ op=$(api POST "/api/v1/repositories/$repo/init" -d '{}' | jq -r .id)
 
 step "protect a source and back it up"
 src=$(api POST /api/v1/sources -d "{\"name\":\"Data\",\"paths\":[\"/sources/data\"],
-  \"cron\":\"0 3 * * *\",\"destinations\":[{\"repository_id\":\"$repo\",\"retention\":{\"daily\":7}}]}" |
+  \"destinations\":[{\"repository_id\":\"$repo\",\"cron\":\"0 3 * * *\",\"retention\":{\"daily\":7}}]}" |
   jq -r .id)
 run=$(api POST "/api/v1/sources/$src/runs" -d '{}' | jq -r .run.id)
 result=$(wait_done "/api/v1/runs/$run")
