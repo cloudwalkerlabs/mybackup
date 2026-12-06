@@ -71,7 +71,7 @@
                 Last backup <Time
                   at={d.last_success_at}
                 />{#if d.last_success_bytes_processed != null}
-                  {' · '}{bytes(d.last_success_bytes_processed)} scanned{/if}
+                  {` · ${bytes(d.last_success_bytes_processed)} scanned`}{/if}
               </span>
               {#if d.next_due_at}
                 <span>Next <Time at={d.next_due_at} /></span>
