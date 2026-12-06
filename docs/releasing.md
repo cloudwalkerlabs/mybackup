@@ -25,8 +25,10 @@ The tag must equal `v` + the `Cargo.toml` version, or the workflow stops.
 | GitHub release | | binaries, `SHA256SUMS`, SPDX SBOM, provenance (public repositories), generated notes |
 
 Nothing is published before both architectures pass the smoke test, and the GitHub release
-is created only after the published image passed it again. Image tags: version,
-`MAJOR.MINOR`, `MAJOR` (from 1.0), `latest` only for stable versions.
+is created only after the published image passed it again. Image tags: the git tag
+(`v<version>`), version, `MAJOR.MINOR`, `MAJOR` (from 1.0), `latest` only for stable versions.
+Pushes to `master` run the same build, smoke test, and multi-arch publish steps with the
+`:master` tag (skipping `verify` and the GitHub release).
 
 Pull requests that change the pipeline (`release.yml`, `Dockerfile`, `deploy-smoke.sh`,
 `examples/compose.yaml`) run it as a dry run: everything up to the smoke tests, no push.

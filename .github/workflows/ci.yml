@@ -113,6 +113,8 @@ jobs:
   musl:
     name: musl ${{ matrix.arch }}
     needs: frontend
+    # Pushes to master are already built, smoke-tested and published by release.yml.
+    if: github.event_name != 'push' || github.ref != 'refs/heads/master'
     strategy:
       fail-fast: false
       matrix:
@@ -132,7 +134,7 @@ jobs:
           path: frontend/dist
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: ${{ matrix.target }}
+          shared-key: musl-${{ matrix.target }}
       - name: Build static binary with the embedded UI (native runner)
         run: BACKUP_MANAGER_REQUIRE_UI=1 cargo build --release --locked --target ${{ matrix.target }}
       - name: Verify static linkage
