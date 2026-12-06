@@ -25,6 +25,7 @@ class Live {
     };
     es.onerror = () => {
       this.connected = false;
+      this.progress = {};
     };
     es.addEventListener('progress', (e) => {
       const d = JSON.parse((e as MessageEvent).data) as {
@@ -46,7 +47,10 @@ class Live {
     };
     es.addEventListener('operation', changed);
     es.addEventListener('run', changed);
-    es.addEventListener('resync', () => this.bump());
+    es.addEventListener('resync', () => {
+      this.progress = {};
+      this.bump();
+    });
   }
 
   /** Coalesces bursts of events into one refetch per 750 ms. */

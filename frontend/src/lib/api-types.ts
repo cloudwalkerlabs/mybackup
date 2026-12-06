@@ -49,6 +49,7 @@ export interface paths {
          * Server-sent events: `operation` (state changes, full operation), `run` (full run),
          *     `progress` (`{operation_id, progress}` about once per second while running) and
          *     `resync` (events were missed: refetch). Best effort; REST state is authoritative.
+         *     Backup progress events can include the source files currently being read.
          */
         get: operations["events"];
         put?: never;
@@ -637,6 +638,18 @@ export interface components {
         AuthMode: "basic" | "insecure";
         /** @enum {string} */
         BackendKind: "local" | "s3" | "rest";
+        /** @description Logical source bytes accounted for by the backup archiver, including unchanged files. */
+        BackupProgress: {
+            /** Format: int64 */
+            bytes_processed: number;
+            /**
+             * Format: int64
+             * @description Estimated source size. Omitted until the parallel size scan finishes.
+             */
+            bytes_total?: number | null;
+            /** @description A sample of up to three open source files, included only in live progress events. */
+            current_files?: string[];
+        };
         CheckRequest: {
             /** @description Also read and verify all pack data (slow, downloads the whole repository). */
             read_data?: boolean;
@@ -1133,6 +1146,7 @@ export interface components {
         };
         /** @description Polled progress, persisted at a throttled cadence. */
         Progress: {
+            backup?: components["schemas"]["BackupProgress"] | null;
             /** Format: int64 */
             done: number;
             /**

@@ -1,6 +1,7 @@
 //! Cancellation, progress and backend instrumentation shared by all engine operations.
 
 use std::io::Read;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -32,13 +33,20 @@ impl CancelToken {
 /// progress at throttled cadence). No callback runs on engine threads.
 #[derive(Debug, Default)]
 pub struct ProgressState {
-    phase: Mutex<String>,
-    total: AtomicU64,
+    phase: Mutex<Phase>,
     done: AtomicU64,
+    current_files: Mutex<Vec<Arc<Path>>>,
     /// Bytes actually written to the repository backend (physical, after dedup/compression).
     uploaded: AtomicU64,
     /// Per-item errors reported by Rustic (e.g. unreadable source file).
     item_errors: AtomicU64,
+}
+
+#[derive(Debug, Default)]
+struct Phase {
+    title: String,
+    total: Option<u64>,
+    backup: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +56,13 @@ pub struct ProgressSnapshot {
     pub done: u64,
     pub uploaded_bytes: u64,
     pub item_errors: u64,
+    pub backup: Option<BackupProgressSnapshot>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupProgressSnapshot {
+    pub bytes_total: Option<u64>,
+    pub current_files: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -58,12 +73,25 @@ impl ProgressHandle {
         Self::default()
     }
     pub fn snapshot(&self) -> ProgressSnapshot {
+        let phase = self.0.phase.lock().unwrap_or_else(|e| e.into_inner());
         ProgressSnapshot {
-            phase: self.0.phase.lock().map(|p| p.clone()).unwrap_or_default(),
-            total: self.0.total.load(Ordering::Relaxed),
+            phase: phase.title.clone(),
+            total: phase.total.unwrap_or_default(),
             done: self.0.done.load(Ordering::Relaxed),
             uploaded_bytes: self.0.uploaded.load(Ordering::Relaxed),
             item_errors: self.0.item_errors.load(Ordering::Relaxed),
+            backup: phase.backup.then(|| BackupProgressSnapshot {
+                bytes_total: phase.total,
+                current_files: self
+                    .0
+                    .current_files
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .iter()
+                    .take(3)
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .collect(),
+            }),
         }
     }
     pub(crate) fn add_uploaded(&self, n: u64) {
@@ -90,13 +118,16 @@ pub struct OpContext {
 pub(crate) struct ProgressBridge(pub ProgressHandle);
 
 impl ProgressBars for ProgressBridge {
-    fn progress(&self, _tpe: ProgressType, prefix: &str) -> Progress {
+    fn progress(&self, tpe: ProgressType, prefix: &str) -> Progress {
         if let Ok(mut phase) = self.0.0.phase.lock() {
-            phase.clear();
-            phase.push_str(prefix);
+            *phase = Phase {
+                title: prefix.to_owned(),
+                total: None,
+                // Rustic uses this byte progress bar for the archive and its parallel size scan.
+                backup: matches!(tpe, ProgressType::Bytes) && prefix == "backing up...",
+            };
+            self.0.0.done.store(0, Ordering::Relaxed);
         }
-        self.0.0.total.store(0, Ordering::Relaxed);
-        self.0.0.done.store(0, Ordering::Relaxed);
         Progress::new(PhaseProgress(self.0.clone()))
     }
 }
@@ -110,12 +141,14 @@ impl RusticProgress for PhaseProgress {
         false
     }
     fn set_length(&self, len: u64) {
-        self.0.0.total.store(len, Ordering::Relaxed);
+        if let Ok(mut phase) = self.0.0.phase.lock() {
+            phase.total = Some(len);
+        }
     }
     fn set_title(&self, title: &str) {
         if let Ok(mut phase) = self.0.0.phase.lock() {
-            phase.clear();
-            phase.push_str(title);
+            phase.title.clear();
+            phase.title.push_str(title);
         }
     }
     fn inc(&self, inc: u64) {
@@ -279,11 +312,13 @@ impl WriteBackend for GuardedBackend {
 pub(crate) struct CancellableSource<S> {
     pub inner: S,
     pub cancel: CancelToken,
+    pub progress: ProgressHandle,
 }
 
 pub(crate) struct CancellableIter<I> {
     inner: I,
     cancel: CancelToken,
+    progress: ProgressHandle,
 }
 
 impl<I, O> Iterator for CancellableIter<I>
@@ -296,13 +331,18 @@ where
             return None;
         }
         self.inner.next().map(|r| {
-            r.map(|e| ReadSourceEntry {
-                path: e.path,
-                node: e.node,
-                open: e.open.map(|o| CancellableOpen {
+            r.map(|e| {
+                let open = e.open.map(|o| CancellableOpen {
                     inner: o,
                     cancel: self.cancel.clone(),
-                }),
+                    progress: self.progress.clone(),
+                    path: Arc::from(e.path.as_path()),
+                });
+                ReadSourceEntry {
+                    path: e.path,
+                    node: e.node,
+                    open,
+                }
             })
         })
     }
@@ -311,14 +351,25 @@ where
 pub(crate) struct CancellableOpen<O> {
     inner: O,
     cancel: CancelToken,
+    progress: ProgressHandle,
+    path: Arc<Path>,
 }
 
 impl<O: ReadSourceOpen> ReadSourceOpen for CancellableOpen<O> {
     type Reader = CancellableReader<O::Reader>;
     fn open(self) -> RusticResult<Self::Reader> {
+        let inner = self.inner.open()?;
+        self.progress
+            .0
+            .current_files
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(self.path.clone());
         Ok(CancellableReader {
-            inner: self.inner.open()?,
+            inner,
             cancel: self.cancel,
+            progress: self.progress,
+            path: self.path,
         })
     }
 }
@@ -326,6 +377,22 @@ impl<O: ReadSourceOpen> ReadSourceOpen for CancellableOpen<O> {
 pub(crate) struct CancellableReader<R> {
     inner: R,
     cancel: CancelToken,
+    progress: ProgressHandle,
+    path: Arc<Path>,
+}
+
+impl<R> Drop for CancellableReader<R> {
+    fn drop(&mut self) {
+        let mut files = self
+            .progress
+            .0
+            .current_files
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(index) = files.iter().position(|p| Arc::ptr_eq(p, &self.path)) {
+            files.swap_remove(index);
+        }
+    }
 }
 
 impl<R: Read> Read for CancellableReader<R> {
@@ -353,6 +420,7 @@ where
         CancellableIter {
             inner: self.inner.entries(),
             cancel: self.cancel.clone(),
+            progress: self.progress.clone(),
         }
     }
 }

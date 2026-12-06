@@ -260,6 +260,64 @@ fn progress_reports_phase_and_uploaded_bytes() {
     );
     assert_eq!(p.done, 1_000_000, "{p:?}");
     assert_eq!(p.total, 1_000_000, "{p:?}");
+    let backup = p.backup.unwrap();
+    assert_eq!(backup.bytes_total, Some(1_000_000));
+    assert!(backup.current_files.is_empty());
+}
+
+#[test]
+fn progress_samples_open_files_until_the_readers_are_dropped() {
+    use rustic_core::{ProgressBars, ProgressType, ReadSourceOpen};
+    use std::io::Read;
+
+    let dir = TempDir::new().unwrap();
+    fill(dir.path(), 4, 10, 1);
+    let ctx = OpContext::default();
+    let opts = BackupOptions::default();
+    let src = CancellableSource {
+        inner: LocalSource::new(
+            opts.ignore_save_opts,
+            &opts.excludes,
+            &opts.ignore_filter_opts,
+            &[dir.path().to_path_buf()],
+        )
+        .unwrap(),
+        cancel: ctx.cancel.clone(),
+        progress: ctx.progress.clone(),
+    };
+    let progress =
+        ProgressBridge(ctx.progress.clone()).progress(ProgressType::Bytes, "backing up...");
+    let sample = || ctx.progress.snapshot().backup.unwrap();
+    assert_eq!(sample().bytes_total, None);
+
+    let mut readers: Vec<_> = src
+        .entries()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| entry.node.node_type == NodeType::File)
+        .filter_map(|entry| entry.open.map(|open| (entry.path, open)))
+        .map(|(path, open)| (path.to_string_lossy().into_owned(), open.open().unwrap()))
+        .collect();
+    assert_eq!(readers.len(), 4);
+    assert_eq!(sample().current_files.len(), 3);
+    assert!(
+        sample()
+            .current_files
+            .iter()
+            .all(|file| readers.iter().any(|(path, _)| path == file))
+    );
+
+    let first = sample().current_files[0].clone();
+    let index = readers.iter().position(|(path, _)| *path == first).unwrap();
+    let (_, mut reader) = readers.swap_remove(index);
+    ctx.cancel.cancel();
+    assert!(reader.read(&mut [0; 1]).is_err());
+    drop(reader);
+    assert_eq!(sample().current_files.len(), 3);
+    assert!(!sample().current_files.contains(&first));
+    drop(readers);
+    assert!(sample().current_files.is_empty());
+    progress.set_length(0);
+    assert_eq!(sample().bytes_total, Some(0));
 }
 
 #[test]

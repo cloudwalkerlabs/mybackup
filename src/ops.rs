@@ -317,6 +317,20 @@ pub struct Progress {
     pub uploaded_bytes: u64,
     /// Source items that could not be read so far.
     pub item_errors: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup: Option<BackupProgress>,
+}
+
+/// Logical source bytes accounted for by the backup archiver, including unchanged files.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+pub struct BackupProgress {
+    pub bytes_processed: u64,
+    /// Estimated source size. Omitted until the parallel size scan finishes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_total: Option<u64>,
+    /// A sample of up to three open source files, included only in live progress events.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub current_files: Vec<String>,
 }
 
 /// Result details of a finished operation. Fields depend on the kind.

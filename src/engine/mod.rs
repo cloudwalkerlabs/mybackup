@@ -29,7 +29,9 @@ use rustic_core::{
     SnapshotGroupCriterion, SnapshotOptions,
 };
 
-pub use control::{CancelToken, OpContext, ProgressHandle, ProgressSnapshot};
+pub use control::{
+    BackupProgressSnapshot, CancelToken, OpContext, ProgressHandle, ProgressSnapshot,
+};
 pub use error::{EngineError, EngineResult, ErrorCategory};
 pub use location::{BackendSpec, RepoSpec, RestAuth, Secret};
 pub use restore::{ConflictPolicy, RestoreDone, RestoreInspection, create_dirs_nofollow};
@@ -498,6 +500,7 @@ impl OpenRepo {
             let src = CancellableSource {
                 inner: make_source(&opts, &paths)?,
                 cancel: ctx.cancel.clone(),
+                progress: ctx.progress.clone(),
             };
             repo.archive(&opts, &src, snap, &paths)
         })?;

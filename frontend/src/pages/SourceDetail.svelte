@@ -1,6 +1,7 @@
 <script lang="ts">
   import Badge from '../components/Badge.svelte';
   import Confirm from '../components/Confirm.svelte';
+  import DestinationBackupButton from '../components/DestinationBackupButton.svelte';
   import DestinationEditor from '../components/DestinationEditor.svelte';
   import ErrorBox from '../components/ErrorBox.svelte';
   import Loading from '../components/Loading.svelte';
@@ -16,7 +17,6 @@
     type Source,
     type SourceHealth,
   } from '../lib/api';
-  import { backUpNow } from '../lib/actions';
   import { app } from '../lib/app.svelte';
   import { live } from '../lib/events.svelte';
   import { describeCron, describeRetention } from '../lib/format';
@@ -115,14 +115,7 @@
       <h1>{src.name}</h1>
       <p class="mono small muted paths">{src.paths.join(', ')}</p>
     </div>
-    <div class="row">
-      <button
-        class="primary"
-        disabled={src.enabled === false || !src.destinations?.some((d) => d.enabled !== false)}
-        onclick={() => act(() => backUpNow(id))}>Back up now</button
-      >
-      <a class="button" href="/browse?source={id}">Browse backups</a>
-    </div>
+    <a class="button" href="/browse?source={id}">Browse backups</a>
   </div>
 
   <nav class="tabs" aria-label="Source sections">
@@ -148,11 +141,13 @@
         <ul class="card flush copies" aria-label="Repositories">
           {#each src.destinations as d (d.repository_id)}
             {@const dh = h?.destinations.find((x) => x.repository_id === d.repository_id)}
-            {@const failed =
-              dh?.last_attempt_state && ['failed', 'interrupted'].includes(dh.last_attempt_state)}
+            {@const retry =
+              !dh?.active &&
+              (dh?.last_attempt_state === 'failed' || dh?.last_attempt_state === 'interrupted')}
+            {@const name = dh?.repository_name ?? app.repoName(d.repository_id)}
             <li>
               <div class="row spread">
-                <a href="/repositories/{d.repository_id}">{app.repoName(d.repository_id)}</a>
+                <a href="/repositories/{d.repository_id}">{name}</a>
                 {#if dh}
                   {@const badge = backupStatus(dh)}
                   <Badge tone={badge.tone} label={badge.label} />
@@ -165,19 +160,20 @@
                 {/if}
               </div>
               <div class="small muted">{describeCron(d.cron)}</div>
-              {#if failed && !dh?.active}
-                <div class="row spread failure">
-                  <span class="small">
-                    Last attempt failed <Time at={dh.last_attempt_at} />.
-                    {explainCategory(dh.last_error_category)}
-                  </span>
-                  <button
-                    disabled={src.enabled === false || d.enabled === false}
-                    onclick={() => act(() => backUpNow(id, [d.repository_id]))}
-                    aria-label="Back up to {app.repoName(d.repository_id)} again">Try again</button
-                  >
+              {#if retry}
+                <div class="small failure">
+                  Last attempt failed <Time at={dh?.last_attempt_at} />.
+                  {explainCategory(dh?.last_error_category)}
                 </div>
               {/if}
+              <DestinationBackupButton
+                sourceId={id}
+                sourceName={src.name}
+                repositoryId={d.repository_id}
+                repositoryName={name}
+                disabled={src.enabled === false || d.enabled === false}
+                {retry}
+              />
             </li>
           {/each}
         </ul>

@@ -413,6 +413,7 @@ pub async fn check(
 /// Server-sent events: `operation` (state changes, full operation), `run` (full run),
 /// `progress` (`{operation_id, progress}` about once per second while running) and
 /// `resync` (events were missed: refetch). Best effort; REST state is authoritative.
+/// Backup progress events can include the source files currently being read.
 #[utoipa::path(get, path = "/events", tag = "operations",
     responses((status = 200, content_type = "text/event-stream", description = "Event stream"),
         (status = 503, body = Problem, description = "Too many event streams")))]
